@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public profile of a verified or pending USY civitas akademika member (no PII like email).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
+        "faculty": { "type": "string", "maxLength": 100 },
+        "studyProgram": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "staffUnit": { "type": "string", "maxLength": 80 },
+        "isAdmin": { "type": "boolean" },
+        "nimNidn": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "batchYear": { "type": "string", "maxLength": 10 },
+        "bio": { "type": "string", "maxLength": 280 },
+        "photoUrl": { "type": "string", "maxLength": 35000 },
+        "verificationStatus": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "claimStatus": { "type": "string", "enum": ["unclaimed", "claimed"] },
+        "claimedProfileId": { "type": "string", "maxLength": 128 },
+        "claimedBy": { "type": "string", "maxLength": 128 },
+        "rejectionReason": { "type": "string", "maxLength": 240 },
+        "verifiedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "faculty", "studyProgram", "nimNidn", "batchYear", "bio", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated private PII record for a USY Link account.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "AcademicData": {
+      "title": "AcademicData",
+      "description": "Compact per-user Everytime-style weekly timetable and GPA courses.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timetable": { "type": "array", "description": "Up to 30 weekly class blocks" },
+        "gpaCourses": { "type": "array", "description": "Up to 60 GPA tracker courses" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "timetable", "gpaCourses", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Reference to a bookmarked post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "createdAt"]
+    },
+    "CampusPage": {
+      "title": "CampusPage",
+      "description": "Official or civitas-proposed USY campus Page (requires admin approval).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "handle": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Fakultas", "Prodi", "Organisasi", "UKM", "Akademik", "Info Kampus"] },
+        "description": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "isOfficial": { "type": "boolean" },
+        "followerCount": { "type": "integer" },
+        "postCount": { "type": "integer" },
+        "accent": { "type": "string", "enum": ["indigo", "violet", "magenta", "emerald", "amber", "sky"] },
+        "rejectionReason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "handle", "category", "description", "creatorId", "creatorName", "status", "isOfficial", "followerCount", "postCount", "accent", "createdAt", "updatedAt"]
+    },
+    "PageFollower": {
+      "title": "PageFollower",
+      "description": "Tracks a user following a campus Page.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Timeline or Page post by a verified USY member.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorRole": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
+        "authorFaculty": { "type": "string", "maxLength": 100 },
+        "authorStudyProgram": { "type": "string", "maxLength": 100 },
+        "postedAs": { "type": "string", "enum": ["personal", "unit"] },
+        "postedAsLabel": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Umum", "Akademik", "Pengumuman", "Tanya Tugas", "Beasiswa", "Lost & Found"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2500 },
+        "linkUrl": { "type": "string", "maxLength": 500 },
+        "linkTitle": { "type": "string", "maxLength": 120 },
+        "pageId": { "type": "string", "maxLength": 128 },
+        "pageName": { "type": "string", "maxLength": 80 },
+        "isPinned": { "type": "boolean" },
+        "likeCount": { "type": "integer" },
+        "commentCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "hidden"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorRole", "authorFaculty", "authorStudyProgram", "category", "content", "linkUrl", "linkTitle", "pageId", "pageName", "isPinned", "likeCount", "commentCount", "status", "createdAt", "updatedAt"]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "Tracks a user liking a post.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Comment or reply attached to a post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorRole": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "replyToName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorName", "authorRole", "content", "parentId", "replyToName", "createdAt", "updatedAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "Direct message or campus group chat room.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["dm", "group"] },
+        "name": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "participantIds": { "type": "array", "description": "2 to 30 member UIDs" },
+        "participantLabels": { "type": "object", "description": "Map of uid to displayName" },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessage": { "type": "string", "maxLength": 200 },
+        "lastSenderName": { "type": "string", "maxLength": 80 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "name", "description", "participantIds", "participantLabels", "creatorId", "lastMessage", "lastSenderName", "lastMessageAt", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single message inside a DM or group chat room.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "senderRole": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "linkUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "senderId", "senderName", "senderRole", "text", "linkUrl", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Content report submitted by a verified member for admin moderation.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "enum": ["post", "comment", "page"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "maxLength": 128 },
+        "targetPreview": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "reporterName", "targetType", "targetId", "postId", "targetPreview", "reason", "status", "adminNote", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Trusted admin role registry (read-only from client)."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public campus member profiles (verified status controlled by Admin Pangkalan Data USY)."
+    },
+    "/users_private/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated PII (email) accessible only by the account owner and Admin."
+    },
+    "/users/{uid}/academic/{docId}": {
+      "schema": { "$ref": "#/entities/AcademicData" },
+      "description": "Owner-only weekly class timetable and GPA tracker."
+    },
+    "/users/{uid}/bookmarks/{postId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Owner-only saved post bookmarks."
+    },
+    "/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/CampusPage" },
+      "description": "Campus Pages proposed by civitas and approved by Admin."
+    },
+    "/pages/{pageId}/followers/{uid}": {
+      "schema": { "$ref": "#/entities/PageFollower" },
+      "description": "Followers of an approved campus Page."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Timeline and Page posts readable only by verified civitas and Admin."
+    },
+    "/posts/{postId}/likes/{uid}": {
+      "schema": { "$ref": "#/entities/PostLike" },
+      "description": "Atomic likes for posts."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Comments and nested replies (via parentId) on posts."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "DM and group chat metadata accessible only to participants."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time messages inside a DM or group chat room."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Moderation reports submitted by verified members for Admin review."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "USY Link",
+  "description": "Sosial media internal dan ruang akademik terpadu untuk civitas akademika Universitas Syekh Yusuf Al Makassari Gowa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Baruga USY — Jejaring Civitas Akademika USY Gowa</title>
+    <meta name="description" content="Sosial media internal dan ruang akademik terpadu untuk civitas akademika Universitas Syekh Yusuf Al Makassari Gowa." />
+    <meta property="og:title" content="Baruga USY — Jejaring Civitas Akademika USY Gowa" />
+    <meta property="og:description" content="Sosial media internal dan ruang akademik terpadu untuk civitas akademika Universitas Syekh Yusuf Al Makassari Gowa." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#3E4095" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Baruga USY" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/assets/aistudio/Baruga_78ef6b5b.png" />
+    <link rel="apple-touch-icon" href="/assets/aistudio/Baruga_78ef6b5b.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('usy-link-theme');
+          if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F6F7FA] text-[#111322] dark:bg-[#0C0E17] dark:text-[#F1F3FA] antialiased selection:bg-[#673A94]/20 selection:text-[#3E4095] dark:selection:text-[#D59BF6]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
