@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Exact PDTI USY Brand Palette sampled from official PDTI logo */
+  --color-pdti-indigo: #3e4095;
+  --color-pdti-violet: #673a94;
+  --color-pdti-magenta: #c62c90;
+  --color-pdti-indigo-soft: #eef0fb;
+  --color-pdti-violet-soft: #f5effa;
+  --color-pdti-magenta-soft: #fdf0f8;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+}
+
+.bg-pdti-gradient {
+  background-image: linear-gradient(135deg, #3e4095 0%, #673a94 48%, #c62c90 100%);
+}
+
+.bg-pdti-gradient-soft {
+  background-image: linear-gradient(135deg, rgba(62, 64, 149, 0.1) 0%, rgba(103, 58, 148, 0.08) 50%, rgba(198, 44, 144, 0.1) 100%);
+}
+
+.dark .bg-pdti-gradient-soft {
+  background-image: linear-gradient(135deg, rgba(62, 64, 149, 0.28) 0%, rgba(103, 58, 148, 0.22) 50%, rgba(198, 44, 144, 0.22) 100%);
+}
+
+.text-pdti-gradient {
+  background-image: linear-gradient(135deg, #3e4095 0%, #673a94 50%, #c62c90 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dark .text-pdti-gradient {
+  background-image: linear-gradient(135deg, #8b90f5 0%, #b486e8 50%, #e975c2 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe area padding for mobile browsers / installed PWAs */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
