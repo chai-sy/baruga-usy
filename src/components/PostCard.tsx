@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -20,6 +20,7 @@ import {
   Flag,
   Heart,
   MessageCircle,
+  MoreVertical,
   Pin,
   Send,
   Trash2,
@@ -28,18 +29,20 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatRelativeTime,
   hasAdminAccess,
+  isUserOnline,
   LOGO_PDTI,
   makeSafeId,
   roleLabel,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { CommentItem, PostItem, UserProfile } from '../types';
+import { CommentItem, PostItem, UserPresence, UserProfile } from '../types';
 import { UserAvatar } from './UserAvatar';
 
 interface PostCardProps {
   post: PostItem;
   currentUser: UserProfile | null;
   allUsers?: UserProfile[];
+  presenceMap?: Record<string, UserPresence>;
   isLiked: boolean;
   isBookmarked: boolean;
   onToggleLike: (post: PostItem) => Promise<void>;
@@ -58,6 +61,7 @@ export function PostCard({
   post,
   currentUser,
   allUsers,
+  presenceMap,
   isLiked,
   isBookmarked,
   onToggleLike,
@@ -90,12 +94,21 @@ export function PostCard({
   const [commentText, setCommentText] = useState('');
   const [replyTarget, setReplyTarget] = useState<{ parentId: string; replyToName: string } | null>(null);
   const [sendingComment, setSendingComment] = useState(false);
+  const commentInputRef = useRef<HTMLInputElement | null>(null);
+
+  const startReply = (parentId: string, replyToName: string) => {
+    setReplyTarget({ parentId, replyToName });
+    requestAnimationFrame(() => {
+      commentInputRef.current?.focus();
+    });
+  };
 
   const [showReport, setShowReport] = useState(false);
   const [reportReason, setReportReason] = useState('');
   const [reportSent, setReportSent] = useState(false);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
 
   const loadComments = async () => {
     setLoadingComments(true);
@@ -275,9 +288,12 @@ export function PostCard({
   const authorProfile = allUsers?.find((u) => u.uid === post.authorId);
   const authorPhotoUrl = authorProfile?.photoUrl || '';
   const authorProgramLabel = post.authorStudyProgram || post.authorFaculty || '';
+  const authorOnline = Boolean(
+    !isUnitPost && presenceMap && isUserOnline(presenceMap[post.authorId])
+  );
 
   return (
-    <article className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 sm:p-5 space-y-3 transition-colors">
+    <article className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-3.5 sm:p-5 space-y-3 transition-colors">
       {post.isPinned && (
         <div className="flex items-center gap-1.5 text-xs font-semibold text-[#673A94] dark:text-[#CFA6F7]">
           <Pin className="w-3.5 h-3.5" />
@@ -285,9 +301,9 @@ export function PostCard({
         </div>
       )}
 
-      {/* Author header with clean zero-pill metadata */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+      {/* Responsive 2-line author header: full width on mobile, compact menu frees ~70px */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start gap-2.5 sm:gap-3 flex-1 min-w-0">
           {isPdtiUnit ? (
             <button
               type="button"
@@ -303,7 +319,7 @@ export function PostCard({
                 }
               }}
               title={`Lihat profil ${post.authorName}`}
-              className="w-10 h-10 rounded-full shrink-0 flex items-center justify-center bg-white dark:bg-[#1E2233] border border-[#E4E7F0] dark:border-[#2C3247] p-1.5 hover:border-[#673A94]/50 transition-colors cursor-pointer"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full shrink-0 flex items-center justify-center bg-white dark:bg-[#1E2233] border border-[#E4E7F0] dark:border-[#2C3247] p-1.5 hover:border-[#673A94]/50 transition-colors cursor-pointer mt-0.5"
             >
               <img src={LOGO_PDTI} alt={post.postedAsLabel} className="w-full h-full object-contain" />
             </button>
@@ -321,7 +337,7 @@ export function PostCard({
                   onStartDm(post.authorId, post.authorName);
                 }
               }}
-              className="rounded-full shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
+              className="rounded-full shrink-0 cursor-pointer hover:opacity-90 transition-opacity mt-0.5"
               title={`Lihat profil ${post.authorName}`}
             >
               <UserAvatar
@@ -329,12 +345,15 @@ export function PostCard({
                 role={post.authorRole}
                 photoUrl={isUnitPost ? '' : authorPhotoUrl}
                 variant={isUnitPost ? 'pdti-gradient' : 'default'}
-                className="w-10 h-10"
+                isOnline={presenceMap && !isUnitPost ? authorOnline : undefined}
+                className="w-9 h-9 sm:w-10 sm:h-10"
               />
             </button>
           )}
-          <div className="min-w-0">
-            <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5">
+
+          <div className="flex-1 min-w-0 space-y-0.5">
+            {/* Line 1: Author/Unit name + relative time */}
+            <div className="flex items-baseline gap-x-1.5 min-w-0">
               <button
                 type="button"
                 onClick={() => {
@@ -344,47 +363,56 @@ export function PostCard({
                   }
                   onOpenProfile?.(post.authorId, post.authorName);
                 }}
-                className="text-sm font-bold text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline truncate cursor-pointer text-left"
+                className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline truncate cursor-pointer text-left"
               >
                 {isUnitPost ? post.postedAsLabel : post.authorName}
               </button>
-              <span className="text-xs text-[#69708A] dark:text-[#8F96B2]" aria-hidden="true">
-                &middot;
-              </span>
-              <span className="text-xs font-medium text-[#3E4095] dark:text-[#A8ADF7]">
-                {isUnitPost ? 'Unit Resmi' : roleLabel(post.authorRole)}
+              <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] tabular-nums shrink-0">
+                &middot; {formatRelativeTime(post.createdAt)}
               </span>
             </div>
-            <div className="text-xs text-[#69708A] dark:text-[#8F96B2] truncate">
+
+            {/* Line 2: Role + Prodi / "oleh <Nama>" + Category (wraps naturally, never clips "oleh ...") */}
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug text-[#69708A] dark:text-[#8F96B2]">
+              <span className="font-medium text-[#3E4095] dark:text-[#A8ADF7]">
+                {isUnitPost ? 'Unit Resmi' : roleLabel(post.authorRole)}
+              </span>
               {isUnitPost ? (
                 <>
-                  oleh{' '}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!currentUser || onRequireAuth) {
-                        onRequireAuth?.('melihat profil civitas');
-                        return;
-                      }
-                      onOpenProfile?.(post.authorId, post.authorName);
-                    }}
-                    className="font-semibold text-[#4F556D] dark:text-[#C7CCE0] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer"
-                  >
-                    {post.authorName}
-                  </button>
+                  <span aria-hidden="true">&middot;</span>
+                  <span>
+                    oleh{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!currentUser || onRequireAuth) {
+                          onRequireAuth?.('melihat profil civitas');
+                          return;
+                        }
+                        onOpenProfile?.(post.authorId, post.authorName);
+                      }}
+                      className="font-semibold text-[#4F556D] dark:text-[#C7CCE0] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer text-left"
+                    >
+                      {post.authorName}
+                    </button>
+                  </span>
                 </>
               ) : (
-                authorProgramLabel
+                authorProgramLabel && (
+                  <>
+                    <span aria-hidden="true">&middot;</span>
+                    <span>{authorProgramLabel}</span>
+                  </>
+                )
               )}
-              {(isUnitPost || authorProgramLabel) && <span className="mx-1.5">&middot;</span>}
-              {post.category}
-              <span className="mx-1.5">&middot;</span>
-              <span className="tabular-nums">{formatRelativeTime(post.createdAt)}</span>
+              <span aria-hidden="true">&middot;</span>
+              <span>{post.category}</span>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Desktop inline actions */}
+        <div className="hidden sm:flex items-center gap-1 shrink-0">
           {isAdmin && (
             <button
               type="button"
@@ -424,6 +452,74 @@ export function PostCard({
             >
               <Flag className="w-4 h-4" />
             </button>
+          )}
+        </div>
+
+        {/* Mobile compact overflow menu (frees horizontal width for author/prodi metadata) */}
+        <div className="relative sm:hidden shrink-0 -mr-1">
+          <button
+            type="button"
+            onClick={() => setShowMobileMenu((v) => !v)}
+            aria-label="Opsi kiriman"
+            className="p-1.5 rounded-lg text-[#69708A] dark:text-[#8F96B2] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer"
+          >
+            <MoreVertical className="w-4 h-4" />
+          </button>
+
+          {showMobileMenu && (
+            <>
+              <button
+                type="button"
+                aria-label="Tutup menu opsi"
+                onClick={() => setShowMobileMenu(false)}
+                className="fixed inset-0 z-20 cursor-default"
+              />
+              <div className="absolute right-0 top-8 z-30 min-w-[160px] rounded-xl border border-[#DCE0EC] dark:border-[#2E344A] bg-white dark:bg-[#171B29] p-1 shadow-lg shadow-[#111322]/12 dark:shadow-black/45">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    handleTogglePin();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[#3A4057] dark:text-[#C7CCE0] hover:bg-[#F2F3F9] dark:hover:bg-[#23283B] cursor-pointer"
+                >
+                  <Pin className="w-3.5 h-3.5 text-[#673A94] dark:text-[#CFA6F7]" />
+                  {post.isPinned ? 'Lepas sematan' : 'Sematkan'}
+                </button>
+              )}
+              {(isOwner || isAdmin) && !confirmDelete && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    setConfirmDelete(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[#A8207A] dark:text-[#F095CE] hover:bg-[#FDF0F8] dark:hover:bg-[#C62C90]/15 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Hapus kiriman
+                </button>
+              )}
+              {!isOwner && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    if (!currentUser || onRequireAuth) {
+                      onRequireAuth?.('melaporkan kiriman');
+                      return;
+                    }
+                    setShowReport((v) => !v);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[#3A4057] dark:text-[#C7CCE0] hover:bg-[#F2F3F9] dark:hover:bg-[#23283B] cursor-pointer"
+                >
+                  <Flag className="w-3.5 h-3.5 text-[#C62C90]" />
+                  Laporkan
+                </button>
+              )}
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -611,9 +707,7 @@ export function PostCard({
                     <CommentRow
                       comment={comment}
                       canDelete={Boolean(currentUser && (isAdmin || comment.authorId === currentUser.uid))}
-                      onReply={() =>
-                        setReplyTarget({ parentId: comment.id, replyToName: comment.authorName })
-                      }
+                      onReply={() => startReply(comment.id, comment.authorName)}
                       onDelete={() => handleDeleteComment(comment)}
                       onOpenProfile={onOpenProfile}
                     />
@@ -625,9 +719,7 @@ export function PostCard({
                             comment={reply}
                             isReply
                             canDelete={Boolean(currentUser && (isAdmin || reply.authorId === currentUser.uid))}
-                            onReply={() =>
-                              setReplyTarget({ parentId: comment.id, replyToName: reply.authorName })
-                            }
+                            onReply={() => startReply(comment.id, reply.authorName)}
                             onDelete={() => handleDeleteComment(reply)}
                             onOpenProfile={onOpenProfile}
                           />
@@ -658,6 +750,7 @@ export function PostCard({
             )}
             <div className="flex items-center gap-2">
               <input
+                ref={commentInputRef}
                 type="text"
                 maxLength={VALIDATION_LIMITS.commentMax}
                 value={commentText}
@@ -700,18 +793,18 @@ function CommentRow({
 }) {
   return (
     <div className="rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] px-3 py-2.5 space-y-1">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-xs truncate">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs min-w-0">
           <button
             type="button"
             onClick={() => onOpenProfile?.(comment.authorId, comment.authorName)}
-            className="font-bold text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer"
+            className="font-bold text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer text-left"
           >
             {comment.authorName}
           </button>
-          <span className="mx-1.5 text-[#69708A] dark:text-[#8F96B2]">&middot;</span>
+          <span className="text-[#69708A] dark:text-[#8F96B2]">&middot;</span>
           <span className="text-[#3E4095] dark:text-[#A8ADF7]">{roleLabel(comment.authorRole)}</span>
-          <span className="mx-1.5 text-[#69708A] dark:text-[#8F96B2]">&middot;</span>
+          <span className="text-[#69708A] dark:text-[#8F96B2]">&middot;</span>
           <span className="text-[#69708A] dark:text-[#8F96B2] tabular-nums">
             {formatRelativeTime(comment.createdAt)}
           </span>

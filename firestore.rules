@@ -134,12 +134,12 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'name', 'handle', 'category', 'description', 'creatorId', 'creatorName',
-        'status', 'isOfficial', 'followerCount', 'postCount', 'accent',
+        'status', 'isOfficial', 'followerCount', 'postCount', 'accent', 'managerIds',
         'rejectionReason', 'createdAt', 'updatedAt'
       ]) &&
       data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
       data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 40 && data.handle.matches('^[a-z0-9_\\-]+$') &&
-      data.category in ['Fakultas', 'Prodi', 'Organisasi', 'UKM', 'Akademik', 'Info Kampus'] &&
+      data.category in ['Lembaga', 'Fakultas', 'Prodi', 'Organisasi', 'UKM', 'Akademik', 'Info Kampus'] &&
       data.description is string && data.description.size() >= 5 && data.description.size() <= 400 &&
       isValidId(data.creatorId) &&
       data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 80 &&
@@ -148,6 +148,7 @@ service cloud.firestore {
       data.followerCount is int && data.followerCount >= 0 &&
       data.postCount is int && data.postCount >= 0 &&
       data.accent in ['indigo', 'violet', 'magenta', 'emerald', 'amber', 'sky'] &&
+      (!('managerIds' in data) || (data.managerIds is list && data.managerIds.size() <= 20 && (data.managerIds.size() == 0 || data.managerIds[0] is string))) &&
       (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 240)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -214,7 +215,7 @@ service cloud.firestore {
         'creatorId', 'lastMessage', 'lastSenderName', 'lastMessageAt', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'type', 'name', 'description', 'participantIds', 'participantLabels',
+        'type', 'name', 'description', 'participantIds', 'participantLabels', 'hiddenBy',
         'creatorId', 'lastMessage', 'lastSenderName', 'lastMessageAt', 'createdAt', 'updatedAt'
       ]) &&
       data.type in ['dm', 'group'] &&
@@ -223,6 +224,7 @@ service cloud.firestore {
       data.participantIds is list && data.participantIds.size() >= 2 && data.participantIds.size() <= 30 &&
       data.participantIds[0] is string &&
       data.participantLabels is map &&
+      (!('hiddenBy' in data) || (data.hiddenBy is list && data.hiddenBy.size() <= 30 && (data.hiddenBy.size() == 0 || data.hiddenBy[0] is string))) &&
       isValidId(data.creatorId) &&
       data.lastMessage is string && data.lastMessage.size() <= 200 &&
       data.lastSenderName is string && data.lastSenderName.size() <= 80 &&
@@ -396,7 +398,8 @@ service cloud.firestore {
             incoming().followerCount == 0 &&
             incoming().postCount == 0 && (
               (isAdmin() && incoming().status in ['approved', 'pending']) ||
-              (incoming().status == 'pending' && incoming().isOfficial == false)
+              (incoming().status == 'pending' && incoming().isOfficial == false &&
+                (!('managerIds' in incoming()) || incoming().managerIds.size() == 0))
             )) ||
           (isAdmin() && pageId.matches('^demo_.*') && incoming().creatorId.matches('^demo_.*') &&
             incoming().followerCount <= 100 && incoming().postCount <= 20)
@@ -410,11 +413,12 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'description', 'category', 'accent', 'status', 'isOfficial', 'rejectionReason', 'updatedAt'
+            'name', 'description', 'category', 'accent', 'status', 'isOfficial', 'managerIds', 'rejectionReason', 'updatedAt'
           ])) ||
-          (existing().creatorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'description', 'accent', 'updatedAt'
-          ])) ||
+          ((existing().creatorId == request.auth.uid || ('managerIds' in existing() && request.auth.uid in existing().managerIds)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'accent', 'updatedAt'
+            ])) ||
           (existing().status == 'approved' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) &&
             incoming().followerCount - existing().followerCount == 1 &&
@@ -466,7 +470,12 @@ service cloud.firestore {
           (incoming().authorId == request.auth.uid &&
             incoming().likeCount == 0 &&
             incoming().commentCount == 0 &&
-            (isAdmin() || (incoming().isPinned == false && incoming().category != 'Pengumuman')) &&
+            (isAdmin() || (incoming().isPinned == false && (
+              incoming().category != 'Pengumuman' ||
+              (incoming().pageId != '' &&
+                'managerIds' in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data &&
+                request.auth.uid in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.managerIds)
+            ))) &&
             (incoming().pageId == '' || get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.status == 'approved')) ||
           (isAdmin() && postId.matches('^demo_.*') && incoming().authorId.matches('^demo_.*') &&
             incoming().likeCount <= 50 && incoming().commentCount <= 10)
@@ -564,12 +573,21 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderName', 'lastMessageAt', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderName', 'lastMessageAt', 'hiddenBy', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['hiddenBy', 'updatedAt']) ||
           (existing().type == 'group' && existing().creatorId == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'participantIds', 'participantLabels', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'participantIds', 'participantLabels', 'updatedAt'])) ||
+          (existing().type == 'group' &&
+            existing().participantIds.size() >= 3 &&
+            !(request.auth.uid in incoming().participantIds) &&
+            incoming().participantIds.size() == existing().participantIds.size() - 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'updatedAt']))
         );
 
-      allow delete: if isValidId(chatId) && existing().type == 'group' && existing().creatorId == request.auth.uid;
+      allow delete: if isValidId(chatId) && isVerifiedCivitas() && (
+        (existing().type == 'group' && existing().creatorId == request.auth.uid) ||
+        isAdmin()
+      );
 
       match /messages/{messageId} {
         allow get: if isValidId(chatId) && isValidId(messageId) &&
@@ -617,6 +635,25 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
 
       allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Compact Online Presence (100-byte docs to protect write quota)
+    // ---------------------------------------------------------
+    match /presence/{uid} {
+      allow get: if isValidId(uid) && isVerifiedCivitas();
+      allow list: if isVerifiedCivitas();
+
+      allow create, update: if isVerifiedCivitas() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        incoming().keys().hasAll(['uid', 'isOnline', 'lastSeenAt']) &&
+        incoming().keys().hasOnly(['uid', 'isOnline', 'lastSeenAt']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().isOnline is bool &&
+        incoming().lastSeenAt == request.time;
+
+      allow delete: if isValidId(uid) && isOwner(uid);
     }
   }
 }

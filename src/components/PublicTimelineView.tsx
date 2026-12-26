@@ -141,12 +141,17 @@ export function PublicTimelineView({
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:left-0 bg-white dark:bg-[#121520] border-r border-[#E4E7F0] dark:border-[#24293B] p-5 justify-between z-30">
         <div className="space-y-7">
-          <div className="flex items-center gap-2.5 px-2">
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            aria-label="Kembali ke atas"
+            className="flex items-center gap-2.5 px-2 py-1 rounded-xl hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E] transition-colors cursor-pointer text-left"
+          >
             <img src={LOGO_BARUGA} alt="Baruga USY" className="w-8 h-8 object-contain shrink-0 rounded-lg" />
             <span className="text-lg font-extrabold tracking-tight whitespace-nowrap">
               <span className="text-pdti-gradient">Baruga</span> USY
             </span>
-          </div>
+          </button>
 
           <nav className="space-y-1">
             {navItems.map((item) => {
@@ -198,12 +203,17 @@ export function PublicTimelineView({
 
       {/* Mobile Top Bar */}
       <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-white/95 dark:bg-[#121520]/95 backdrop-blur border-b border-[#E4E7F0] dark:border-[#24293B] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          aria-label="Kembali ke atas"
+          className="flex items-center gap-2 shrink-0 cursor-pointer"
+        >
           <img src={LOGO_BARUGA} alt="Baruga USY" className="w-7 h-7 object-contain rounded-lg" />
           <span className="text-base font-extrabold tracking-tight whitespace-nowrap">
             <span className="text-pdti-gradient">Baruga</span> USY
           </span>
-        </div>
+        </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -14,6 +14,7 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
@@ -24,31 +25,46 @@ import {
 } from 'firebase/firestore';
 import {
   BadgeCheck,
+  Bell,
+  BellOff,
   CalendarDays,
   Home,
   LayoutGrid,
+  LogOut,
   MessageCircle,
   Moon,
+  Settings,
   ShieldCheck,
   Sun,
   User as UserIcon,
+  Volume2,
+  X,
 } from 'lucide-react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
   ACCENT_SWATCHES,
   ADMIN_EMAIL,
   hasAdminAccess,
+  isUserOnline,
   LOGO_BARUGA,
   LOGO_USY,
   makeDmChatId,
   roleLabel,
 } from './lib/constants';
 import {
+  getMessageSoundEnabled,
+  getShowOnlineEnabled,
+  playMessageSound,
+  setMessageSoundEnabled,
+  setShowOnlineEnabled,
+} from './lib/preferences';
+import {
   AppTab,
   CampusPage,
   ChatRoom,
   PostItem,
   ReportItem,
+  UserPresence,
   UserProfile,
 } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -98,12 +114,20 @@ export default function App() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [chats, setChats] = useState<ChatRoom[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
+  const [presenceMap, setPresenceMap] = useState<Record<string, UserPresence>>({});
 
   const [likedPostIds, setLikedPostIds] = useState<Set<string>>(new Set());
   const [bookmarkedPostIds, setBookmarkedPostIds] = useState<Set<string>>(new Set());
   const [followedPageIds, setFollowedPageIds] = useState<Set<string>>(new Set());
 
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [msgSoundOn, setMsgSoundOn] = useState<boolean>(() => getMessageSoundEnabled());
+  const [showOnlineOn, setShowOnlineOn] = useState<boolean>(() => getShowOnlineEnabled());
+  const chatTimestampsRef = useRef<Record<string, number>>({});
+  const chatListenerPrimedRef = useRef(false);
+  const msgSoundRef = useRef(msgSoundOn);
+  msgSoundRef.current = msgSoundOn;
 
   // Sync dark mode class cleanly
   const toggleTheme = useCallback(() => {
@@ -161,6 +185,9 @@ export default function App() {
         setUsers([]);
         setChats([]);
         setReports([]);
+        setPresenceMap({});
+        chatTimestampsRef.current = {};
+        chatListenerPrimedRef.current = false;
         setAuthLoading(false);
         return;
       }
@@ -258,6 +285,109 @@ export default function App() {
       loadWorkspaceData(profile);
     }
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, loadWorkspaceData]);
+
+  // Compact online presence heartbeat (separate 100-byte docs to preserve Firestore write quota)
+  const writeOwnPresence = useCallback(async (uid: string, online: boolean) => {
+    try {
+      await setDoc(doc(db, 'presence', uid), {
+        uid,
+        isOnline: online,
+        lastSeenAt: serverTimestamp(),
+      });
+    } catch {
+      // ignore transient presence errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!profile || (profile.verificationStatus !== 'verified' && !hasAdminAccess(profile))) return;
+    const uid = profile.uid;
+
+    const pushCurrent = () => {
+      const visible = document.visibilityState === 'visible';
+      writeOwnPresence(uid, showOnlineOn && visible);
+    };
+
+    pushCurrent();
+    const interval = window.setInterval(pushCurrent, 2 * 60 * 1000);
+    const onVisibility = () => pushCurrent();
+    const onPageHide = () => {
+      writeOwnPresence(uid, false);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, showOnlineOn, writeOwnPresence]);
+
+  // Subscribe to compact presence snapshots while verified
+  useEffect(() => {
+    if (!profile || (profile.verificationStatus !== 'verified' && !hasAdminAccess(profile))) return;
+    const q = query(collection(db, 'presence'), limit(100));
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const next: Record<string, UserPresence> = {};
+        snap.docs.forEach((d) => {
+          next[d.id] = d.data() as UserPresence;
+        });
+        setPresenceMap(next);
+      },
+      () => {
+        // silent fallback if presence read is unavailable
+      }
+    );
+    return unsubscribe;
+  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin]);
+
+  // Live chat summary listener for incoming message chime (scoped strictly to user's own chats)
+  useEffect(() => {
+    if (!profile || (profile.verificationStatus !== 'verified' && !hasAdminAccess(profile))) return;
+    const q = query(
+      collection(db, 'chats'),
+      where('participantIds', 'array-contains', profile.uid),
+      limit(30)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatRoom, 'id'>) }))
+          .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt));
+
+        let shouldChime = false;
+        const nextMap: Record<string, number> = {};
+        list.forEach((room) => {
+          const ts = toMillis(room.lastMessageAt);
+          nextMap[room.id] = ts;
+          const prevTs = chatTimestampsRef.current[room.id] || 0;
+          if (
+            chatListenerPrimedRef.current &&
+            ts > prevTs &&
+            room.lastSenderName &&
+            room.lastSenderName !== profile.displayName
+          ) {
+            shouldChime = true;
+          }
+        });
+        chatTimestampsRef.current = nextMap;
+        chatListenerPrimedRef.current = true;
+        setChats(list);
+
+        if (shouldChime && msgSoundRef.current) {
+          playMessageSound();
+        }
+      },
+      () => {
+        // keep existing chat list if snapshot fails
+      }
+    );
+    return unsubscribe;
+  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, profile?.displayName]);
 
   // Check liked state lazily for visible posts (capped once per batch to preserve quota)
   useEffect(() => {
@@ -360,7 +490,31 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    if (profile) {
+      await writeOwnPresence(profile.uid, false);
+    }
+    setShowSettings(false);
     await signOut(auth);
+  };
+
+  const handleToggleMessageSound = () => {
+    setMsgSoundOn((prev) => {
+      const next = !prev;
+      setMessageSoundEnabled(next);
+      if (next) playMessageSound();
+      return next;
+    });
+  };
+
+  const handleToggleShowOnline = () => {
+    setShowOnlineOn((prev) => {
+      const next = !prev;
+      setShowOnlineEnabled(next);
+      if (profile) {
+        writeOwnPresence(profile.uid, next);
+      }
+      return next;
+    });
   };
 
   const handleRefreshProfile = async () => {
@@ -594,12 +748,22 @@ export default function App() {
         {/* Desktop Sidebar Navigation */}
         <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:left-0 bg-white dark:bg-[#121520] border-r border-[#E4E7F0] dark:border-[#24293B] p-5 justify-between z-30">
           <div className="space-y-7">
-            <div className="flex items-center gap-2.5 px-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('beranda');
+                setSelectedPageId(null);
+                setViewedMember(null);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              aria-label="Kembali ke Beranda Baruga USY"
+              className="flex items-center gap-2.5 px-2 py-1 rounded-xl hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E] transition-colors cursor-pointer text-left"
+            >
               <img src={LOGO_BARUGA} alt="Baruga USY" className="w-8 h-8 object-contain shrink-0 rounded-lg" />
               <span className="text-lg font-extrabold tracking-tight whitespace-nowrap">
                 <span className="text-pdti-gradient">Baruga</span> USY
               </span>
-            </div>
+            </button>
 
             <nav className="space-y-1">
               {navItems.map((item) => {
@@ -662,16 +826,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="space-y-3 pt-4 border-t border-[#EFF1F6] dark:border-[#212638]">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E] cursor-pointer"
-            >
-              <span>{isDark ? 'Mode Gelap' : 'Mode Terang'}</span>
-              {isDark ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-            </button>
-
+          <div className="space-y-2.5 pt-4 border-t border-[#EFF1F6] dark:border-[#212638]">
             <button
               type="button"
               onClick={() => {
@@ -685,6 +840,7 @@ export default function App() {
                 role={profile.role}
                 photoUrl={profile.photoUrl}
                 variant="pdti-gradient"
+                isOnline={showOnlineOn ? isUserOnline(presenceMap[profile.uid]) || true : false}
                 className="w-9 h-9"
               />
               <div className="min-w-0">
@@ -696,6 +852,25 @@ export default function App() {
                 </div>
               </div>
             </button>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold text-[#4F556D] dark:text-[#AEB4CC] bg-[#F6F7FA] dark:bg-[#191D2B] hover:bg-[#ECEEF5] dark:hover:bg-[#22273A] transition-colors cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5 shrink-0" />
+                Pengaturan
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold text-[#A8207A] dark:text-[#F095CE] bg-[#FDF0F8] dark:bg-[#C62C90]/15 hover:bg-[#F9E0F0] dark:hover:bg-[#C62C90]/25 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                Keluar
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -703,7 +878,13 @@ export default function App() {
         <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-white/95 dark:bg-[#121520]/95 backdrop-blur border-b border-[#E4E7F0] dark:border-[#24293B] flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => setActiveTab('beranda')}
+            onClick={() => {
+              setActiveTab('beranda');
+              setSelectedPageId(null);
+              setViewedMember(null);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            aria-label="Kembali ke Beranda Baruga USY"
             className="flex items-center gap-2 shrink-0 cursor-pointer"
           >
             <img src={LOGO_BARUGA} alt="Baruga USY" className="w-7 h-7 object-contain rounded-lg" />
@@ -728,11 +909,11 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={toggleTheme}
-              aria-label="Ubah tema"
+              onClick={() => setShowSettings(true)}
+              aria-label="Pengaturan"
               className="p-2 rounded-lg text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer"
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <Settings className="w-4 h-4" />
             </button>
           </div>
         </header>
@@ -757,6 +938,7 @@ export default function App() {
                 <TimelineView
                   currentUser={profile}
                   allUsers={users}
+                  presenceMap={presenceMap}
                   posts={posts}
                   loading={loadingData}
                   hasMore={hasMorePosts}
@@ -796,6 +978,7 @@ export default function App() {
                 <PagesView
                   currentUser={profile}
                   allUsers={users}
+                  presenceMap={presenceMap}
                   pages={pages}
                   posts={posts}
                   followedPageIds={followedPageIds}
@@ -803,6 +986,9 @@ export default function App() {
                   onSelectPage={setSelectedPageId}
                   onToggleFollow={handleToggleFollowPage}
                   onPageCreated={(newPage) => setPages((prev) => [newPage, ...prev])}
+                  onPageUpdated={(pageId, patch) =>
+                    setPages((prev) => prev.map((pg) => (pg.id === pageId ? { ...pg, ...patch } : pg)))
+                  }
                   onPostCreated={(newPost) => {
                     setPosts((prev) => [newPost, ...prev]);
                     if (newPost.pageId) {
@@ -831,9 +1017,14 @@ export default function App() {
                   currentUser={profile}
                   chats={chats}
                   members={users}
+                  presenceMap={presenceMap}
                   activeChatId={activeChatId}
                   onSelectChat={setActiveChatId}
                   onChatCreated={(room) => setChats((prev) => [room, ...prev])}
+                  onChatDeleted={(chatId) => setChats((prev) => prev.filter((c) => c.id !== chatId))}
+                  onChatUpdated={(chatId, patch) =>
+                    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, ...patch } : c)))
+                  }
                 />
               )}
 
@@ -865,6 +1056,9 @@ export default function App() {
                   onUserDeleted={(uid) => setUsers((prev) => prev.filter((u) => u.uid !== uid))}
                   onUserModerated={(uid, patch) =>
                     setUsers((prev) => prev.map((u) => (u.uid === uid ? { ...u, ...patch } : u)))
+                  }
+                  onPageCreated={(newPage) =>
+                    setPages((prev) => (prev.some((pg) => pg.id === newPage.id) ? prev : [newPage, ...prev]))
                   }
                   onPageModerated={(pageId, patch) =>
                     setPages((prev) => prev.map((pg) => (pg.id === pageId ? { ...pg, ...patch } : pg)))
@@ -1031,6 +1225,152 @@ export default function App() {
             })}
           </div>
         </nav>
+
+        {/* Pengaturan Modal */}
+        {showSettings && (
+          <div
+            className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+            onClick={() => setShowSettings(false)}
+          >
+            <div
+              className="w-full max-w-sm bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-5 space-y-4 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Settings className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7]" />
+                  <h2 className="text-base font-bold">Pengaturan</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  className="p-1.5 rounded-lg text-[#69708A] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {isDark ? (
+                      <Moon className="w-4 h-4 text-[#CFA6F7] shrink-0" />
+                    ) : (
+                      <Sun className="w-4 h-4 text-[#B47A12] shrink-0" />
+                    )}
+                    <div>
+                      <div className="text-xs font-bold">Tema Tampilan</div>
+                      <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                        Saat ini: {isDark ? 'Mode Gelap' : 'Mode Terang'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#3E4095] dark:text-[#A8ADF7]">
+                    Ubah
+                  </span>
+                </button>
+
+                <div className="p-3 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleMessageSound}
+                    className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {msgSoundOn ? (
+                        <Bell className="w-4 h-4 text-[#1D7A58] dark:text-[#7CD7B3] shrink-0" />
+                      ) : (
+                        <BellOff className="w-4 h-4 text-[#69708A] shrink-0" />
+                      )}
+                      <div>
+                        <div className="text-xs font-bold">Bunyi Notifikasi Pesan</div>
+                        <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                          {msgSoundOn ? 'Aktif saat ada pesan masuk baru' : 'Nonaktif (senyap)'}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 ${
+                        msgSoundOn ? 'bg-[#673A94]' : 'bg-[#CBD0E0] dark:bg-[#2E344A]'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                          msgSoundOn ? 'translate-x-4.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={playMessageSound}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#3E4095] dark:text-[#A8ADF7] hover:underline cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Tes bunyi notifikasi
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleShowOnline}
+                  className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-3.5 h-3.5 rounded-full shrink-0 flex items-center justify-center ${
+                        showOnlineOn ? 'p-[1.5px] bg-pdti-gradient' : 'bg-[#CBD0E0] dark:bg-[#2E344A]'
+                      }`}
+                    >
+                      <span className="w-full h-full rounded-full bg-white dark:bg-[#0F121D]" />
+                    </span>
+                    <div>
+                      <div className="text-xs font-bold">Tampilkan Status Aktif</div>
+                      <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                        {showOnlineOn
+                          ? 'Halo gradasi PDTI tampil saat Anda aktif'
+                          : 'Status aktif disembunyikan'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`w-9 h-5 rounded-full relative transition-colors shrink-0 ${
+                      showOnlineOn ? 'bg-pdti-gradient' : 'bg-[#CBD0E0] dark:bg-[#2E344A]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                        showOnlineOn ? 'translate-x-4.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+
+              <div className="pt-2 border-t border-[#EFF1F6] dark:border-[#212638] flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#A8207A] dark:text-[#F095CE] bg-[#FDF0F8] dark:bg-[#C62C90]/15 hover:bg-[#F9E0F0] cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Keluar Akun
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  className="px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
+                >
+                  Selesai
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </ErrorBoundary>
   );

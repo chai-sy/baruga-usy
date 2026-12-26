@@ -10,6 +10,7 @@ import {
   TimetableEntry,
   UserProfile,
 } from '../types';
+import { SelectDropdown } from './ui/SelectDropdown';
 
 interface AcademicViewProps {
   currentUser: UserProfile;
@@ -380,17 +381,13 @@ export function AcademicView({ currentUser }: AcademicViewProps) {
                   placeholder={isStaff ? 'Lokasi / ruangan (mis. Ruang Rapat)' : 'Ruang / Gedung (mis. R.204)'}
                   className="px-3 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
                 />
-                <select
+                <SelectDropdown
                   value={day}
-                  onChange={(e) => setDay(e.target.value as TimetableEntry['day'])}
-                  className="px-3 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
-                >
-                  {WEEK_DAYS.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setDay(v as TimetableEntry['day'])}
+                  size="sm"
+                  ariaLabel="Hari"
+                  options={WEEK_DAYS.map((d) => ({ value: d, label: d }))}
+                />
                 <div className={`flex items-center gap-2 ${isStaff ? 'sm:col-span-2' : ''}`}>
                   <input
                     type="time"
@@ -739,17 +736,18 @@ export function AcademicView({ currentUser }: AcademicViewProps) {
               onChange={(e) => setGpaCredits(Number(e.target.value))}
               className="sm:col-span-2 px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
             />
-            <select
+            <SelectDropdown
               value={gpaGrade}
-              onChange={(e) => setGpaGrade(e.target.value as GpaCourseEntry['grade'])}
-              className="sm:col-span-2 px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
-            >
-              {GRADE_KEYS.map((g) => (
-                <option key={g} value={g}>
-                  {g} ({GRADE_POINTS[g].toFixed(1)})
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setGpaGrade(v as GpaCourseEntry['grade'])}
+              size="sm"
+              ariaLabel="Nilai huruf"
+              className="sm:col-span-2"
+              buttonClassName="font-mono"
+              options={GRADE_KEYS.map((g) => ({
+                value: g,
+                label: `${g} (${GRADE_POINTS[g].toFixed(1)})`,
+              }))}
+            />
             <button
               type="submit"
               disabled={saving}

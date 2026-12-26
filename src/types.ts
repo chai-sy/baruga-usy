@@ -27,6 +27,7 @@ export interface UserProfile {
 }
 
 export type PageCategory =
+  | 'Lembaga'
   | 'Fakultas'
   | 'Prodi'
   | 'Organisasi'
@@ -50,6 +51,7 @@ export interface CampusPage {
   followerCount: number;
   postCount: number;
   accent: PageAccent;
+  managerIds?: string[];
   rejectionReason?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -106,12 +108,19 @@ export interface ChatRoom {
   description: string;
   participantIds: string[];
   participantLabels: Record<string, string>;
+  hiddenBy?: string[];
   creatorId: string;
   lastMessage: string;
   lastSenderName: string;
   lastMessageAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface UserPresence {
+  uid: string;
+  isOnline: boolean;
+  lastSeenAt?: Timestamp | null;
 }
 
 export interface ChatMessage {

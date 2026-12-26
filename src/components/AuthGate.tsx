@@ -38,6 +38,7 @@ import {
 } from '../lib/constants';
 import { UserProfile, UserRole } from '../types';
 import { UserAvatar } from './UserAvatar';
+import { SelectDropdown } from './ui/SelectDropdown';
 
 interface AuthGateProps {
   authUser: User | null;
@@ -361,9 +362,9 @@ export function AuthGate({
   // State 2: Signed in, no profile yet (or editing a rejected submission)
   if (!profile || (profile.verificationStatus === 'rejected' && editingRejected)) {
     const idFieldLabel =
-      role === 'dosen' ? 'NIDN' : role === 'staf' ? 'ID Pegawai / NIP' : 'NIM';
+      role === 'dosen' ? 'NUPTK' : role === 'staf' ? 'ID Pegawai / NIP' : 'NIM';
     const idFieldPlaceholder =
-      role === 'dosen' ? '09xxxxxxxx' : role === 'staf' ? 'ID / NIP pegawai' : '220xxxxxxx';
+      role === 'dosen' ? '16 digit NUPTK' : role === 'staf' ? 'ID / NIP pegawai' : '220xxxxxxx';
 
     return (
       <div className="min-h-screen bg-[#F6F7FA] dark:bg-[#0C0E17] text-[#111322] dark:text-[#F1F3FA] py-8 px-4">
@@ -481,7 +482,7 @@ export function AuthGate({
                             type="text"
                             value={claimSearch}
                             onChange={(e) => setClaimSearch(e.target.value)}
-                            placeholder="Cari nama, prodi, atau NIDN/NIP..."
+                            placeholder="Cari nama, prodi, atau NUPTK/NIP..."
                             className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] focus:outline-none"
                           />
                         </div>
@@ -624,21 +625,17 @@ export function AuthGate({
                 <label className="block text-xs font-semibold text-[#454B63] dark:text-[#C7CCE0]">
                   Program Studi
                 </label>
-                <select
-                  required
+                <SelectDropdown
                   value={studyProgram}
-                  onChange={(e) => setStudyProgram(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#FAFBFD] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40"
-                >
-                  {STUDY_PROGRAMS.map((prodi) => (
-                    <option key={prodi} value={prodi}>
-                      {prodi}
-                    </option>
-                  ))}
-                  {role === 'staf' && (
-                    <option value={NON_PRODI_OPTION}>{NON_PRODI_OPTION}</option>
-                  )}
-                </select>
+                  onChange={setStudyProgram}
+                  size="sm"
+                  ariaLabel="Program Studi"
+                  buttonClassName="bg-[#FAFBFD] dark:bg-[#0F121D]"
+                  options={[
+                    ...STUDY_PROGRAMS.map((prodi) => ({ value: prodi, label: prodi })),
+                    ...(role === 'staf' ? [{ value: NON_PRODI_OPTION, label: NON_PRODI_OPTION }] : []),
+                  ]}
+                />
               </div>
 
               {(role === 'dosen' || role === 'staf' || isBootstrappedAdmin) && (
@@ -778,7 +775,7 @@ export function AuthGate({
           </div>
           <div className="flex justify-between gap-3">
             <span className="text-[#69708A] dark:text-[#8F96B2]">
-              {profile.role === 'dosen' ? 'NIDN' : profile.role === 'staf' ? 'ID Pegawai' : 'NIM'}
+              {profile.role === 'dosen' ? 'NUPTK' : profile.role === 'staf' ? 'ID Pegawai' : 'NIM'}
             </span>
             <span className="font-mono tabular-nums font-medium">{profile.nimNidn}</span>
           </div>

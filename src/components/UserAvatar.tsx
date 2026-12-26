@@ -9,6 +9,7 @@ interface UserAvatarProps {
   className?: string;
   textClassName?: string;
   variant?: 'default' | 'pdti-gradient';
+  isOnline?: boolean;
 }
 
 export function UserAvatar({
@@ -18,6 +19,7 @@ export function UserAvatar({
   className = 'w-10 h-10',
   textClassName = 'text-xs',
   variant = 'default',
+  isOnline,
 }: UserAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -36,24 +38,44 @@ export function UserAvatar({
       ? 'bg-[#C62C90]'
       : 'bg-[#3E4095]';
 
-  if (cleanPhoto) {
-    return (
-      <img
-        src={cleanPhoto}
-        alt={name}
-        onError={() => setImgFailed(true)}
-        referrerPolicy="no-referrer"
-        className={`${className} rounded-full object-cover shrink-0 bg-[#E4E7F0] dark:bg-[#262B3D]`}
-      />
-    );
-  }
-
-  return (
+  const avatarEl = cleanPhoto ? (
+    <img
+      src={cleanPhoto}
+      alt={name}
+      onError={() => setImgFailed(true)}
+      referrerPolicy="no-referrer"
+      className={`${className} rounded-full object-cover shrink-0 bg-[#E4E7F0] dark:bg-[#262B3D]`}
+    />
+  ) : (
     <div
       className={`${className} rounded-full ${fallbackBg} text-white ${textClassName} font-bold flex items-center justify-center shrink-0 select-none`}
       aria-hidden="true"
     >
       {getInitials(name)}
     </div>
+  );
+
+  if (typeof isOnline !== 'boolean' || !isOnline) {
+    return avatarEl;
+  }
+
+  return (
+    <span
+      className="relative inline-flex items-center justify-center shrink-0 rounded-full p-[2.5px]"
+      title="Aktif sekarang"
+      aria-label="Aktif sekarang"
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute -inset-0.5 rounded-full pdti-online-glow"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-full pdti-online-ring"
+      />
+      <span className="relative z-10 inline-flex rounded-full bg-white dark:bg-[#151824] p-[1.5px]">
+        {avatarEl}
+      </span>
+    </span>
   );
 }

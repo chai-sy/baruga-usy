@@ -1,48 +1,59 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
+  LogOut,
   MessageSquarePlus,
   Send,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatRelativeTime,
+  isUserOnline,
   makeDmChatId,
   makeSafeId,
   roleLabel,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { ChatMessage, ChatRoom, UserProfile } from '../types';
+import { ChatMessage, ChatRoom, UserPresence, UserProfile } from '../types';
 import { UserAvatar } from './UserAvatar';
 
 interface ChatViewProps {
   currentUser: UserProfile;
   chats: ChatRoom[];
   members: UserProfile[];
+  presenceMap?: Record<string, UserPresence>;
   activeChatId: string | null;
   onSelectChat: (chatId: string | null) => void;
   onChatCreated: (room: ChatRoom) => void;
+  onChatDeleted: (chatId: string) => void;
+  onChatUpdated: (chatId: string, patch: Partial<ChatRoom>) => void;
 }
 
 export function ChatView({
   currentUser,
   chats,
   members,
+  presenceMap,
   activeChatId,
   onSelectChat,
   onChatCreated,
+  onChatDeleted,
+  onChatUpdated,
 }: ChatViewProps) {
   const [filterType, setFilterType] = useState<'all' | 'dm' | 'group'>('all');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -56,8 +67,14 @@ export function ChatView({
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
+  const [confirmAction, setConfirmAction] = useState<'delete' | 'leave' | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setConfirmAction(null);
+  }, [activeChatId]);
 
   const activeChat = useMemo(
     () => chats.find((c) => c.id === activeChatId) || null,
@@ -95,9 +112,14 @@ export function ChatView({
     return unsubscribe;
   }, [activeChatId]);
 
+  const visibleChats = useMemo(
+    () => chats.filter((c) => !Array.isArray(c.hiddenBy) || !c.hiddenBy.includes(currentUser.uid)),
+    [chats, currentUser.uid]
+  );
+
   const filteredChats = useMemo(
-    () => chats.filter((c) => filterType === 'all' || c.type === filterType),
-    [chats, filterType]
+    () => visibleChats.filter((c) => filterType === 'all' || c.type === filterType),
+    [visibleChats, filterType]
   );
 
   const otherMembers = useMemo(
@@ -126,10 +148,38 @@ export function ChatView({
     return otherUid ? members.find((m) => m.uid === otherUid)?.photoUrl || '' : '';
   };
 
+  const getOtherUid = (room: ChatRoom): string | null => {
+    if (room.type === 'group') return null;
+    return room.participantIds.find((id) => id !== currentUser.uid) || null;
+  };
+
+  const isRoomPeerOnline = (room: ChatRoom): boolean => {
+    const otherUid = getOtherUid(room);
+    if (!otherUid || !presenceMap) return false;
+    return isUserOnline(presenceMap[otherUid]);
+  };
+
+  const getRoomPeerStatusText = (room: ChatRoom): string => {
+    const otherUid = getOtherUid(room);
+    if (!otherUid) return 'Pesan langsung privat';
+    const pres = presenceMap?.[otherUid];
+    if (isUserOnline(pres)) return 'Aktif sekarang';
+    if (pres?.lastSeenAt) return `Terakhir aktif ${formatRelativeTime(pres.lastSeenAt)}`;
+    return 'Pesan langsung privat';
+  };
+
   const handleStartDm = async (target: UserProfile) => {
     const dmId = makeDmChatId(currentUser.uid, target.uid);
     const existingRoom = chats.find((c) => c.id === dmId);
     if (existingRoom) {
+      if (Array.isArray(existingRoom.hiddenBy) && existingRoom.hiddenBy.includes(currentUser.uid)) {
+        const nextHidden = existingRoom.hiddenBy.filter((id) => id !== currentUser.uid);
+        updateDoc(doc(db, 'chats', dmId), {
+          hiddenBy: nextHidden,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        onChatUpdated(dmId, { hiddenBy: nextHidden });
+      }
       setShowNewModal(null);
       onSelectChat(dmId);
       return;
@@ -243,14 +293,64 @@ export function ChatView({
         lastMessage: clean.slice(0, 180),
         lastSenderName: currentUser.displayName,
         lastMessageAt: serverTimestamp(),
+        hiddenBy: [],
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
       setDraft('');
+      onChatUpdated(activeChat.id, {
+        lastMessage: clean.slice(0, 180),
+        lastSenderName: currentUser.displayName,
+        hiddenBy: [],
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `chats/${activeChat.id}/messages`);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleDeleteOrHideChat = async () => {
+    if (!activeChat) return;
+    setActionBusy(true);
+    try {
+      const isCreatorOfGroup = activeChat.type === 'group' && activeChat.creatorId === currentUser.uid;
+      if (isCreatorOfGroup) {
+        await deleteDoc(doc(db, 'chats', activeChat.id));
+        onChatDeleted(activeChat.id);
+      } else {
+        const nextHidden = Array.from(new Set([...(activeChat.hiddenBy || []), currentUser.uid]));
+        await updateDoc(doc(db, 'chats', activeChat.id), {
+          hiddenBy: nextHidden,
+          updatedAt: serverTimestamp(),
+        });
+        onChatUpdated(activeChat.id, { hiddenBy: nextHidden });
+      }
+      setConfirmAction(null);
+      onSelectChat(null);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `chats/${activeChat.id}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleLeaveGroup = async () => {
+    if (!activeChat || activeChat.type !== 'group' || activeChat.participantIds.length < 3) return;
+    setActionBusy(true);
+    try {
+      const nextIds = activeChat.participantIds.filter((id) => id !== currentUser.uid);
+      await updateDoc(doc(db, 'chats', activeChat.id), {
+        participantIds: nextIds,
+        updatedAt: serverTimestamp(),
+      });
+      onChatDeleted(activeChat.id);
+      setConfirmAction(null);
+      onSelectChat(null);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `chats/${activeChat.id}`);
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -364,6 +464,7 @@ export function ChatView({
                           name={member.displayName}
                           role={member.role}
                           photoUrl={member.photoUrl}
+                          isOnline={presenceMap ? isUserOnline(presenceMap[member.uid]) : undefined}
                           className="w-8 h-8"
                         />
                         <div className="min-w-0">
@@ -451,6 +552,7 @@ export function ChatView({
                       name={title}
                       photoUrl={chatAvatarPhoto(room)}
                       variant={room.type === 'group' ? 'pdti-gradient' : 'default'}
+                      isOnline={room.type === 'dm' && presenceMap ? isRoomPeerOnline(room) : undefined}
                       className="w-10 h-10"
                     />
                     <div className="min-w-0 flex-1">
@@ -486,29 +588,99 @@ export function ChatView({
             </div>
           ) : (
             <>
-              <div className="px-4 py-3 border-b border-[#EFF1F6] dark:border-[#212638] flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onSelectChat(null)}
-                  className="lg:hidden p-1.5 -ml-1.5 rounded-lg text-[#585E75] cursor-pointer"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-                <UserAvatar
-                  name={chatDisplayName(activeChat)}
-                  photoUrl={chatAvatarPhoto(activeChat)}
-                  variant={activeChat.type === 'group' ? 'pdti-gradient' : 'default'}
-                  className="w-9 h-9"
-                />
-                <div className="min-w-0">
-                  <div className="font-bold text-sm truncate">{chatDisplayName(activeChat)}</div>
-                  <div className="text-xs text-[#69708A] dark:text-[#8F96B2] truncate">
-                    {activeChat.type === 'group'
-                      ? `${activeChat.participantIds.length} anggota${activeChat.description ? ` · ${activeChat.description}` : ''}`
-                      : 'Pesan langsung privat'}
+              <div className="px-4 py-3 border-b border-[#EFF1F6] dark:border-[#212638] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onSelectChat(null)}
+                    className="lg:hidden p-1.5 -ml-1.5 rounded-lg text-[#585E75] cursor-pointer shrink-0"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <UserAvatar
+                    name={chatDisplayName(activeChat)}
+                    photoUrl={chatAvatarPhoto(activeChat)}
+                    variant={activeChat.type === 'group' ? 'pdti-gradient' : 'default'}
+                    isOnline={activeChat.type === 'dm' && presenceMap ? isRoomPeerOnline(activeChat) : undefined}
+                    className="w-9 h-9"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-bold text-sm truncate">{chatDisplayName(activeChat)}</div>
+                    <div
+                      className={`text-xs truncate ${
+                        activeChat.type === 'dm' && isRoomPeerOnline(activeChat)
+                          ? 'text-pdti-gradient font-semibold'
+                          : 'text-[#69708A] dark:text-[#8F96B2]'
+                      }`}
+                    >
+                      {activeChat.type === 'group'
+                        ? `${activeChat.participantIds.length} anggota${activeChat.description ? ` · ${activeChat.description}` : ''}`
+                        : getRoomPeerStatusText(activeChat)}
+                    </div>
                   </div>
                 </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {activeChat.type === 'group' &&
+                    activeChat.creatorId !== currentUser.uid &&
+                    activeChat.participantIds.length >= 3 && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction(confirmAction === 'leave' ? null : 'leave')}
+                        title="Keluar dari grup"
+                        className="p-2 rounded-lg text-[#69708A] dark:text-[#8F96B2] hover:text-[#C62C90] hover:bg-[#C62C90]/10 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-4 h-4" />
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(confirmAction === 'delete' ? null : 'delete')}
+                    title={
+                      activeChat.type === 'group' && activeChat.creatorId === currentUser.uid
+                        ? 'Hapus grup untuk semua'
+                        : 'Hapus dari daftar chat'
+                    }
+                    className="p-2 rounded-lg text-[#69708A] dark:text-[#8F96B2] hover:text-[#C62C90] hover:bg-[#C62C90]/10 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
+
+              {confirmAction && (
+                <div className="px-4 py-2.5 bg-[#FDF0F8] dark:bg-[#C62C90]/15 border-b border-[#C62C90]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[#8C1D64] dark:text-[#F4A6D6]">
+                    {confirmAction === 'leave'
+                      ? 'Keluar dari grup ini?'
+                      : activeChat.type === 'group' && activeChat.creatorId === currentUser.uid
+                      ? 'Hapus grup ini secara permanen untuk semua anggota?'
+                      : 'Hapus percakapan ini dari daftar chat Anda? (Muncul lagi jika ada pesan baru.)'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setConfirmAction(null)}
+                      className="px-2.5 py-1 rounded-lg font-medium text-[#454B63] dark:text-[#C7CCE0] cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={confirmAction === 'leave' ? handleLeaveGroup : handleDeleteOrHideChat}
+                      className="px-2.5 py-1 rounded-lg bg-[#C62C90] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      {actionBusy
+                        ? 'Memproses...'
+                        : confirmAction === 'leave'
+                        ? 'Ya, Keluar'
+                        : 'Ya, Hapus'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto p-4 space-y-2.5 max-h-[58vh]">
                 {loadingMsgs ? (

@@ -14,12 +14,14 @@ import {
   sanitizeUrl,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { CampusPage, PostCategory, PostItem, UserProfile } from '../types';
+import { CampusPage, PostCategory, PostItem, UserPresence, UserProfile } from '../types';
 import { PostCard } from './PostCard';
+import { SelectDropdown } from './ui/SelectDropdown';
 
 interface TimelineViewProps {
   currentUser: UserProfile;
   allUsers: UserProfile[];
+  presenceMap?: Record<string, UserPresence>;
   posts: PostItem[];
   loading: boolean;
   hasMore: boolean;
@@ -41,6 +43,7 @@ interface TimelineViewProps {
 export function TimelineView({
   currentUser,
   allUsers,
+  presenceMap,
   posts,
   loading,
   hasMore,
@@ -256,30 +259,22 @@ export function TimelineView({
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <select
+            <SelectDropdown
               value={category}
-              onChange={(e) => setCategory(e.target.value as PostCategory)}
-              className="px-3 py-2 text-xs font-medium rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
-            >
-              {availableCategories.map((c) => (
-                <option key={c} value={c}>
-                  Kategori: {c}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setCategory(v as PostCategory)}
+              ariaLabel="Kategori kiriman"
+              options={availableCategories.map((c) => ({ value: c, label: `Kategori: ${c}` }))}
+            />
 
-            <select
+            <SelectDropdown
               value={selectedPageId}
-              onChange={(e) => setSelectedPageId(e.target.value)}
-              className="px-3 py-2 text-xs font-medium rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
-            >
-              <option value="">Posting di: Linimasa Umum</option>
-              {approvedPages.map((pg) => (
-                <option key={pg.id} value={pg.id}>
-                  Laman: {pg.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedPageId}
+              ariaLabel="Tujuan Laman"
+              options={[
+                { value: '', label: 'Posting di: Linimasa Umum' },
+                ...approvedPages.map((pg) => ({ value: pg.id, label: `Laman: ${pg.name}` })),
+              ]}
+            />
           </div>
 
           {showLinkInputs && (
@@ -405,6 +400,7 @@ export function TimelineView({
               post={post}
               currentUser={currentUser}
               allUsers={allUsers}
+              presenceMap={presenceMap}
               isLiked={likedPostIds.has(post.id)}
               isBookmarked={bookmarkedPostIds.has(post.id)}
               onToggleLike={onToggleLike}

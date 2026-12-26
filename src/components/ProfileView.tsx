@@ -29,6 +29,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { clearDemoData, seedDemoData } from '../lib/demoData';
 import {
+  DEFAULT_OFFICIAL_PAGES,
   hasAdminAccess,
   makeSafeId,
   NON_PRODI_OPTION,
@@ -41,6 +42,7 @@ import { compressAvatarFile, sanitizeAvatarUrl } from '../lib/imageUtils';
 import { CampusPage, PostItem, ReportItem, UserProfile } from '../types';
 import { PostCard } from './PostCard';
 import { UserAvatar } from './UserAvatar';
+import { SelectDropdown } from './ui/SelectDropdown';
 
 interface ProfileViewProps {
   currentUser: UserProfile;
@@ -62,6 +64,7 @@ interface ProfileViewProps {
   onUserCreated: (user: UserProfile) => void;
   onUserDeleted: (uid: string) => void;
   onUserModerated: (uid: string, patch: Partial<UserProfile>) => void;
+  onPageCreated: (page: CampusPage) => void;
   onPageModerated: (pageId: string, patch: Partial<CampusPage>) => void;
   onReportModerated: (reportId: string, patch: Partial<ReportItem>) => void;
   onStartDm: (uid: string, name: string) => void;
@@ -95,6 +98,7 @@ export function ProfileView({
   onUserCreated,
   onUserDeleted,
   onUserModerated,
+  onPageCreated,
   onPageModerated,
   onReportModerated,
   onStartDm,
@@ -113,7 +117,7 @@ export function ProfileView({
   const displayName = activeProfile.displayName || viewedFallbackName || 'Civitas USY';
 
   const idLabel = (role: string) =>
-    role === 'dosen' ? 'NIDN' : role === 'staf' ? 'ID Pegawai' : role === 'admin' ? 'ID' : 'NIM';
+    role === 'dosen' ? 'NUPTK' : role === 'staf' ? 'ID Pegawai' : role === 'admin' ? 'ID' : 'NIM';
 
   const [section, setSection] = useState<'kiriman' | 'tersimpan' | 'direktori' | 'admin'>(
     isSelf && isAdmin ? 'admin' : 'kiriman'
@@ -184,7 +188,7 @@ export function ProfileView({
       return;
     }
     if (cleanId.length < 3) {
-      setEditMsg('NIM/NIDN/ID Pegawai minimal 3 karakter.');
+      setEditMsg('NIM/NUPTK/ID Pegawai minimal 3 karakter.');
       return;
     }
     if (cleanProdi.length < 2) {
@@ -261,6 +265,8 @@ export function ProfileView({
   const [showInstallHelp, setShowInstallHelp] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoMsg, setDemoMsg] = useState('');
+  const [presetBusy, setPresetBusy] = useState(false);
+  const [presetMsg, setPresetMsg] = useState('');
   const [confirmDeleteUnclaimed, setConfirmDeleteUnclaimed] = useState(false);
 
   const hasLoadedDemo = useMemo(
@@ -333,6 +339,66 @@ export function ProfileView({
     () => allPages.filter((p) => p.status === 'pending'),
     [allPages]
   );
+
+  const approvedPagesList = useMemo(
+    () => allPages.filter((p) => p.status === 'approved'),
+    [allPages]
+  );
+
+  const missingPresets = useMemo(() => {
+    const existingHandles = new Set(allPages.map((p) => p.handle));
+    const existingIds = new Set(allPages.map((p) => p.id));
+    return DEFAULT_OFFICIAL_PAGES.filter(
+      (preset) => !existingIds.has(preset.id) && !existingHandles.has(preset.handle)
+    );
+  }, [allPages]);
+
+  const handleCreateDefaultPages = async () => {
+    if (missingPresets.length === 0) {
+      setPresetMsg('Seluruh 11 Laman resmi default sudah tersedia.');
+      return;
+    }
+    setPresetBusy(true);
+    setPresetMsg('');
+    try {
+      const batch = writeBatch(db);
+      const created: CampusPage[] = [];
+      for (const preset of missingPresets) {
+        const data = {
+          name: preset.name,
+          handle: preset.handle,
+          category: preset.category,
+          description: preset.description,
+          creatorId: currentUser.uid,
+          creatorName: currentUser.displayName,
+          status: 'approved' as const,
+          isOfficial: preset.isOfficial,
+          followerCount: 0,
+          postCount: 0,
+          accent: preset.accent,
+          managerIds: [] as string[],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(doc(db, 'pages', preset.id), data);
+        created.push({
+          id: preset.id,
+          ...data,
+          createdAt: null,
+          updatedAt: null,
+        });
+      }
+      await batch.commit();
+      created.forEach((pg) => onPageCreated(pg));
+      setPresetMsg(
+        `Berhasil membuat ${created.length} Laman resmi (Rektorat, PDTI, BEM, dan HMJ Prodi). Klik "Atur" untuk menyerahkan ke pengelolanya.`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'pages');
+    } finally {
+      setPresetBusy(false);
+    }
+  };
 
   const openReports = useMemo(
     () => reports.filter((r) => r.status === 'open'),
@@ -431,7 +497,7 @@ export function ProfileView({
     const cleanBio = preBio.trim().slice(0, VALIDATION_LIMITS.bioMax);
 
     if (cleanName.length < 2 || cleanId.length < 3 || cleanProdi.length < 2) {
-      setPreMsg('Isi nama lengkap, NIDN/ID Pegawai, dan program studi/unit.');
+      setPreMsg('Isi nama lengkap, NUPTK/ID Pegawai, dan program studi/unit.');
       return;
     }
 
@@ -824,24 +890,26 @@ export function ProfileView({
                   <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
                     Peran Utama
                   </span>
-                  <select
+                  <SelectDropdown
                     value={editRole}
-                    onChange={(e) => {
-                      const next = e.target.value as UserProfile['role'];
+                    onChange={(v) => {
+                      const next = v as UserProfile['role'];
                       setEditRole(next);
                       if (next !== 'staf' && editProdi === NON_PRODI_OPTION && next !== 'admin') {
                         setEditProdi(STUDY_PROGRAMS[0]);
                       }
                     }}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
-                  >
-                    <option value="mahasiswa">Mahasiswa</option>
-                    <option value="dosen">Dosen</option>
-                    <option value="staf">Staf / Tendik</option>
-                    {activeProfile.role === 'admin' && (
-                      <option value="admin">Admin Pangkalan Data</option>
-                    )}
-                  </select>
+                    ariaLabel="Peran Utama"
+                    buttonClassName="bg-white dark:bg-[#151824] rounded-lg"
+                    options={[
+                      { value: 'mahasiswa', label: 'Mahasiswa' },
+                      { value: 'dosen', label: 'Dosen' },
+                      { value: 'staf', label: 'Staf / Tendik' },
+                      ...(activeProfile.role === 'admin'
+                        ? [{ value: 'admin', label: 'Admin Pangkalan Data' }]
+                        : []),
+                    ]}
+                  />
                 </label>
               </div>
 
@@ -863,23 +931,21 @@ export function ProfileView({
                   <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
                     Program Studi
                   </span>
-                  <select
+                  <SelectDropdown
                     value={editProdi}
-                    onChange={(e) => setEditProdi(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
-                  >
-                    {STUDY_PROGRAMS.map((prodi) => (
-                      <option key={prodi} value={prodi}>
-                        {prodi}
-                      </option>
-                    ))}
-                    <option value={NON_PRODI_OPTION}>{NON_PRODI_OPTION}</option>
-                    {!STUDY_PROGRAMS.includes(editProdi as (typeof STUDY_PROGRAMS)[number]) &&
+                    onChange={setEditProdi}
+                    ariaLabel="Program Studi"
+                    buttonClassName="bg-white dark:bg-[#151824] rounded-lg"
+                    options={[
+                      ...STUDY_PROGRAMS.map((prodi) => ({ value: prodi, label: prodi })),
+                      { value: NON_PRODI_OPTION, label: NON_PRODI_OPTION },
+                      ...(!STUDY_PROGRAMS.includes(editProdi as (typeof STUDY_PROGRAMS)[number]) &&
                       editProdi !== NON_PRODI_OPTION &&
-                      editProdi && (
-                        <option value={editProdi}>{editProdi}</option>
-                      )}
-                  </select>
+                      editProdi
+                        ? [{ value: editProdi, label: editProdi }]
+                        : []),
+                    ]}
+                  />
                 </label>
               </div>
 
@@ -948,15 +1014,17 @@ export function ProfileView({
                     <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
                       Status Verifikasi
                     </span>
-                    <select
+                    <SelectDropdown
                       value={editStatus}
-                      onChange={(e) => setEditStatus(e.target.value as UserProfile['verificationStatus'])}
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
-                    >
-                      <option value="verified">Terverifikasi</option>
-                      <option value="pending">Menunggu Verifikasi</option>
-                      <option value="rejected">Ditolak</option>
-                    </select>
+                      onChange={(v) => setEditStatus(v as UserProfile['verificationStatus'])}
+                      ariaLabel="Status Verifikasi"
+                      buttonClassName="bg-white dark:bg-[#151824] rounded-lg"
+                      options={[
+                        { value: 'verified', label: 'Terverifikasi' },
+                        { value: 'pending', label: 'Menunggu Verifikasi' },
+                        { value: 'rejected', label: 'Ditolak' },
+                      ]}
+                    />
                   </label>
 
                   {activeProfile.claimStatus !== 'unclaimed' && (
@@ -1333,26 +1401,24 @@ export function ProfileView({
                           maxLength={VALIDATION_LIMITS.nimNidnMax}
                           value={preIdNum}
                           onChange={(e) => setPreIdNum(e.target.value)}
-                          placeholder={preRole === 'dosen' ? 'NIDN' : 'ID Pegawai / NIP'}
+                          placeholder={preRole === 'dosen' ? 'NUPTK' : 'ID Pegawai / NIP'}
                           className="px-3 py-2 text-xs font-mono rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
                         />
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <select
+                        <SelectDropdown
                           value={preProdi}
-                          onChange={(e) => setPreProdi(e.target.value)}
-                          className="px-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
-                        >
-                          {STUDY_PROGRAMS.map((prodi) => (
-                            <option key={prodi} value={prodi}>
-                              {prodi}
-                            </option>
-                          ))}
-                          {preRole === 'staf' && (
-                            <option value={NON_PRODI_OPTION}>{NON_PRODI_OPTION}</option>
-                          )}
-                        </select>
+                          onChange={setPreProdi}
+                          ariaLabel="Program Studi atau Unit"
+                          buttonClassName="bg-white dark:bg-[#151824] rounded-lg"
+                          options={[
+                            ...STUDY_PROGRAMS.map((prodi) => ({ value: prodi, label: prodi })),
+                            ...(preRole === 'staf'
+                              ? [{ value: NON_PRODI_OPTION, label: NON_PRODI_OPTION }]
+                              : []),
+                          ]}
+                        />
                         <input
                           list="pre-staff-units"
                           type="text"
@@ -1524,50 +1590,130 @@ export function ProfileView({
             )}
 
             {adminTab === 'laman' && (
-              <div className="space-y-2.5">
-                {pendingPages.length === 0 ? (
-                  <div className="text-sm text-[#585E75] dark:text-[#9AA1BA] py-4 text-center">
-                    Tidak ada pengajuan Laman baru.
-                  </div>
-                ) : (
-                  pendingPages.map((pg) => (
-                    <div
-                      key={pg.id}
-                      className="p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] space-y-2"
-                    >
-                      <div>
-                        <div className="text-sm font-bold">{pg.name}</div>
-                        <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
-                          {pg.category} &middot; diajukan oleh {pg.creatorName}
-                        </div>
-                        <p className="text-xs text-[#4F556D] dark:text-[#AEB4CC] mt-1">{pg.description}</p>
+              <div className="space-y-4">
+                {/* 1-click Prebuilt Official Laman Generator */}
+                <div className="p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#111322] dark:text-[#F1F3FA]">
+                        Laman Resmi Default USY (Siap Serah Terima)
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleModeratePage(pg, 'approved', false)}
-                          className="px-3 py-1.5 rounded-lg bg-[#1D7A58] text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Setujui
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleModeratePage(pg, 'approved', true)}
-                          className="px-3 py-1.5 rounded-lg bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Setujui Resmi
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleModeratePage(pg, 'rejected', false)}
-                          className="px-3 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-semibold text-[#C62C90] cursor-pointer"
-                        >
-                          Tolak
-                        </button>
+                      <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                        Buat otomatis Rektorat USY, PDTI USY, BEM USY, dan 8 HMJ Prodi sekaligus.
                       </div>
                     </div>
-                  ))
-                )}
+                    <button
+                      type="button"
+                      disabled={presetBusy || missingPresets.length === 0}
+                      onClick={handleCreateDefaultPages}
+                      className="px-3 py-1.5 rounded-lg bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      {presetBusy
+                        ? 'Membuat...'
+                        : missingPresets.length === 0
+                        ? 'Semua Sudah Dibuat'
+                        : `Buat ${missingPresets.length} Laman Default`}
+                    </button>
+                  </div>
+                  {presetMsg && (
+                    <div className="text-xs font-medium text-[#3E4095] dark:text-[#A8ADF7]">
+                      {presetMsg}
+                    </div>
+                  )}
+                </div>
+
+                {/* Pending Page Proposals */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-[#111322] dark:text-[#F1F3FA]">
+                    Pengajuan Laman Baru ({pendingPages.length})
+                  </div>
+                  {pendingPages.length === 0 ? (
+                    <div className="text-xs text-[#585E75] dark:text-[#9AA1BA] py-2 text-center">
+                      Tidak ada pengajuan Laman baru.
+                    </div>
+                  ) : (
+                    pendingPages.map((pg) => (
+                      <div
+                        key={pg.id}
+                        className="p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] space-y-2"
+                      >
+                        <div>
+                          <div className="text-sm font-bold">{pg.name}</div>
+                          <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
+                            {pg.category} &middot; diajukan oleh {pg.creatorName}
+                          </div>
+                          <p className="text-xs text-[#4F556D] dark:text-[#AEB4CC] mt-1">{pg.description}</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleModeratePage(pg, 'approved', false)}
+                            className="px-3 py-1.5 rounded-lg bg-[#1D7A58] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Setujui
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModeratePage(pg, 'approved', true)}
+                            className="px-3 py-1.5 rounded-lg bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Setujui Resmi
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModeratePage(pg, 'rejected', false)}
+                            className="px-3 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-semibold text-[#C62C90] cursor-pointer"
+                          >
+                            Tolak
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Active Laman & Quick Manager Handover */}
+                <div className="pt-3 border-t border-[#EFF1F6] dark:border-[#212638] space-y-2">
+                  <div className="text-xs font-bold text-[#111322] dark:text-[#F1F3FA]">
+                    Laman Aktif &amp; Pengelola ({approvedPagesList.length})
+                  </div>
+                  {approvedPagesList.length === 0 ? (
+                    <div className="text-xs text-[#585E75] dark:text-[#9AA1BA] py-2 text-center">
+                      Belum ada Laman aktif.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {approvedPagesList.map((pg) => {
+                        const count = Array.isArray(pg.managerIds) ? pg.managerIds.length : 0;
+                        return (
+                          <div
+                            key={pg.id}
+                            className="p-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold flex items-center gap-1 truncate">
+                                <span className="truncate">{pg.name}</span>
+                                {pg.isOfficial && (
+                                  <BadgeCheck className="w-3.5 h-3.5 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                                {pg.category} &middot; {count > 0 ? `${count} pengelola` : 'Belum ada pengelola'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onOpenPage(pg.id)}
+                              className="px-3 py-1.5 rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] text-xs font-semibold shrink-0 cursor-pointer"
+                            >
+                              Atur
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

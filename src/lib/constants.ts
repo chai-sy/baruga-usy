@@ -2,7 +2,7 @@ import { PageAccent, PageCategory, PostCategory, TimetableEntry } from '../types
 
 export const ADMIN_EMAIL = 'suspended.future@gmail.com';
 
-export const LOGO_BARUGA = '/assets/aistudio/Baruga_78ef6b5b.png';
+export const LOGO_BARUGA = '/assets/aistudio/Baruga-logo_90fad58b.png';
 export const LOGO_USY = '/assets/aistudio/USY__Logo_Circle__fbeb37d2.png';
 export const LOGO_PDTI = '/assets/aistudio/PDTI__Object_Only_Logo__063f721c.png';
 export const HERO_CAMPUS_PHOTO = '/src/assets/images/campus_hero_courtyard_1798216314413.jpg';
@@ -37,7 +37,7 @@ export const POST_CATEGORIES: PostCategory[] = [
 ];
 
 export const PAGE_CATEGORIES: PageCategory[] = [
-  'Fakultas',
+  'Lembaga',
   'Prodi',
   'Organisasi',
   'UKM',
@@ -186,6 +186,72 @@ export function hasAdminAccess(profile?: { role?: string; isAdmin?: boolean } | 
   return Boolean(profile && (profile.role === 'admin' || profile.isAdmin === true));
 }
 
+export interface DefaultPagePreset {
+  id: string;
+  name: string;
+  handle: string;
+  category: PageCategory;
+  description: string;
+  accent: PageAccent;
+  isOfficial: boolean;
+}
+
+export const DEFAULT_OFFICIAL_PAGES: DefaultPagePreset[] = [
+  {
+    id: 'preset_rektorat_usy',
+    name: 'Rektorat USY',
+    handle: 'rektorat_usy',
+    category: 'Info Kampus',
+    description: 'Laman resmi pimpinan Universitas Syekh Yusuf Al Makassari Gowa untuk edaran, kebijakan, dan informasi strategis kampus.',
+    accent: 'indigo',
+    isOfficial: true,
+  },
+  {
+    id: 'preset_pdti_usy',
+    name: 'PDTI USY',
+    handle: 'pdti_usy',
+    category: 'Akademik',
+    description: 'Laman resmi Pangkalan Data & Teknologi Informasi USY untuk layanan digital, kalender akademik, dan panduan sistem.',
+    accent: 'violet',
+    isOfficial: true,
+  },
+  {
+    id: 'preset_bem_usy',
+    name: 'BEM USY',
+    handle: 'bem_usy',
+    category: 'Organisasi',
+    description: 'Laman resmi Badan Eksekutif Mahasiswa USY untuk kegiatan kemahasiswaan, aspirasi, dan kolaborasi antar prodi.',
+    accent: 'magenta',
+    isOfficial: true,
+  },
+  ...STUDY_PROGRAMS.map((prodi, idx): DefaultPagePreset => {
+    const cleanHandle = `hmj_${prodi
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')}`.slice(0, 40);
+    const palette: PageAccent[] = ['emerald', 'sky', 'amber', 'indigo', 'violet', 'magenta', 'emerald', 'sky'];
+    return {
+      id: `preset_${cleanHandle}`,
+      name: `HMJ ${prodi}`,
+      handle: cleanHandle,
+      category: 'Prodi',
+      description: `Laman resmi Himpunan Mahasiswa Jurusan / Program Studi ${prodi} Universitas Syekh Yusuf Al Makassari Gowa.`,
+      accent: palette[idx % palette.length],
+      isOfficial: true,
+    };
+  }),
+];
+
+export function isPageManager(
+  page?: { creatorId?: string; managerIds?: string[] } | null,
+  profile?: { uid?: string; role?: string; isAdmin?: boolean } | null
+): boolean {
+  if (!page || !profile || !profile.uid) return false;
+  if (hasAdminAccess(profile)) return true;
+  if (page.creatorId === profile.uid) return true;
+  return Array.isArray(page.managerIds) && page.managerIds.includes(profile.uid);
+}
+
 export function slugifyHandle(input: string): string {
   return input
     .toLowerCase()
@@ -202,4 +268,19 @@ export function makeDmChatId(uidA: string, uidB: string): string {
 export function makeSafeId(prefix = 'id'): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '');
+}
+
+export const ONLINE_WINDOW_MS = 3.5 * 60 * 1000;
+
+export function isUserOnline(
+  presence?: { isOnline?: boolean; lastSeenAt?: { toMillis?: () => number } | null } | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!presence || presence.isOnline !== true) return false;
+  const lastMs =
+    presence.lastSeenAt && typeof presence.lastSeenAt.toMillis === 'function'
+      ? presence.lastSeenAt.toMillis()
+      : 0;
+  if (!lastMs) return false;
+  return nowMs - lastMs <= ONLINE_WINDOW_MS;
 }

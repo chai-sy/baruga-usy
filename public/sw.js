@@ -1,8 +1,8 @@
-const CACHE_NAME = 'baruga-usy-shell-v4';
+const CACHE_NAME = 'baruga-usy-shell-v5';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
-  '/assets/aistudio/Baruga_78ef6b5b.png',
+  '/assets/aistudio/Baruga-logo_90fad58b.png',
   '/assets/aistudio/PDTI__Object_Only_Logo__063f721c.png',
   '/assets/aistudio/USY__Logo_Circle__fbeb37d2.png'
 ];
