@@ -1,31 +1,23 @@
 import React, { useState } from 'react';
 import { User } from 'firebase/auth';
 import {
-  collection,
   doc,
   getDoc,
-  getDocs,
-  limit,
-  query,
   serverTimestamp,
-  updateDoc,
-  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
-  ChevronDown,
   Clock3,
+  Link2,
   Lock,
   LogOut,
   Moon,
   RefreshCw,
-  Search,
   Sun,
   UserCheck,
-  X,
   XCircle,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -43,7 +35,7 @@ import {
   STUDY_PROGRAMS,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { UserProfile, UserRole } from '../types';
+import { ProfileInvite, UserProfile, UserRole } from '../types';
 import { UserAvatar } from './UserAvatar';
 import { SelectDropdown } from './ui/SelectDropdown';
 
@@ -59,6 +51,9 @@ interface AuthGateProps {
   authError: string;
   wallReason?: string;
   heroBannerUrl?: string;
+  heroBannerReady?: boolean;
+  inviteToken?: string;
+  onClearInvite?: () => void;
   onClose?: () => void;
 }
 
@@ -74,6 +69,9 @@ export function AuthGate({
   authError,
   wallReason,
   heroBannerUrl,
+  heroBannerReady = true,
+  inviteToken,
+  onClearInvite,
   onClose,
 }: AuthGateProps) {
   const [signingIn, setSigningIn] = useState(false);
@@ -110,11 +108,10 @@ export function AuthGate({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  // Claim pre-created Dosen / Tendik profile state
-  const [showClaimPicker, setShowClaimPicker] = useState(false);
-  const [unclaimedProfiles, setUnclaimedProfiles] = useState<UserProfile[]>([]);
-  const [loadingUnclaimed, setLoadingUnclaimed] = useState(false);
-  const [claimSearch, setClaimSearch] = useState('');
+  // Single-use invite claim state for Dosen / Staf / Tendik
+  const [inviteStatus, setInviteStatus] = useState<'idle' | 'loading' | 'valid' | 'invalid'>('idle');
+  const [inviteError, setInviteError] = useState('');
+  const [activeInvite, setActiveInvite] = useState<ProfileInvite | null>(null);
   const [selectedClaim, setSelectedClaim] = useState<UserProfile | null>(null);
 
   React.useEffect(() => {
@@ -147,29 +144,92 @@ export function AuthGate({
     setHeroError(false);
   }, [heroBannerUrl]);
 
-  const loadUnclaimedProfiles = async () => {
-    if (!authUser) return;
-    setLoadingUnclaimed(true);
-    try {
-      const q = query(
-        collection(db, 'users'),
-        where('claimStatus', '==', 'unclaimed'),
-        limit(150)
-      );
-      const snap = await getDocs(q);
-      setUnclaimedProfiles(snap.docs.map((d) => d.data() as UserProfile));
-    } catch {
-      setUnclaimedProfiles([]);
-    } finally {
-      setLoadingUnclaimed(false);
-    }
-  };
-
   React.useEffect(() => {
-    if (authUser && (!profile || editingRejected) && !isBootstrappedAdmin) {
-      loadUnclaimedProfiles();
-    }
-  }, [authUser?.uid, Boolean(profile), editingRejected, isBootstrappedAdmin]);
+    let cancelled = false;
+
+    const loadInvitePreset = async () => {
+      const token = (inviteToken || '').trim();
+      if (!authUser || (profile && !editingRejected) || isBootstrappedAdmin || !token) {
+        if (!token) {
+          setInviteStatus('idle');
+          setInviteError('');
+          setActiveInvite(null);
+        }
+        return;
+      }
+
+      setInviteStatus('loading');
+      setInviteError('');
+      try {
+        const invSnap = await getDoc(doc(db, 'profile_invites', token));
+        if (cancelled) return;
+        if (!invSnap.exists()) {
+          setActiveInvite(null);
+          setSelectedClaim(null);
+          setInviteStatus('invalid');
+          setInviteError(
+            'Tautan undangan ini sudah digunakan, dicabut, atau tidak valid. Silakan minta tautan baru kepada dev-01 / PDTI.'
+          );
+          return;
+        }
+        const inv = invSnap.data() as ProfileInvite;
+        if (inv.status !== 'active' || !inv.presetId) {
+          setActiveInvite(null);
+          setSelectedClaim(null);
+          setInviteStatus('invalid');
+          setInviteError(
+            'Tautan undangan ini sudah digunakan, dicabut, atau tidak valid. Silakan minta tautan baru kepada dev-01 / PDTI.'
+          );
+          return;
+        }
+
+        const presetSnap = await getDoc(doc(db, 'users', inv.presetId));
+        if (cancelled) return;
+        if (!presetSnap.exists()) {
+          setActiveInvite(null);
+          setSelectedClaim(null);
+          setInviteStatus('invalid');
+          setInviteError(
+            'Profil yang ditautkan pada undangan ini tidak ditemukan. Silakan hubungi dev-01 / PDTI.'
+          );
+          return;
+        }
+        const preset = presetSnap.data() as UserProfile;
+        if (preset.claimStatus !== 'unclaimed') {
+          setActiveInvite(null);
+          setSelectedClaim(null);
+          setInviteStatus('invalid');
+          setInviteError(
+            'Profil ini sudah diklaim sebelumnya. Jika ini bukan Anda, segera laporkan ke dev-01 / PDTI.'
+          );
+          return;
+        }
+
+        setActiveInvite(inv);
+        setSelectedClaim(preset);
+        setRole(inv.targetRole === 'staf' ? 'staf' : 'dosen');
+        setDisplayName(preset.displayName);
+        setStudyProgram(preset.studyProgram || NON_PRODI_OPTION);
+        setStaffUnit(preset.staffUnit || '');
+        setNimNidn('');
+        setBio(preset.bio || '');
+        setInviteStatus('valid');
+      } catch {
+        if (cancelled) return;
+        setActiveInvite(null);
+        setSelectedClaim(null);
+        setInviteStatus('invalid');
+        setInviteError(
+          'Gagal memeriksa tautan undangan. Pastikan koneksi stabil atau minta tautan baru kepada dev-01 / PDTI.'
+        );
+      }
+    };
+
+    void loadInvitePreset();
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.uid, Boolean(profile), editingRejected, isBootstrappedAdmin, inviteToken]);
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -202,9 +262,9 @@ export function AuthGate({
       cleanUnit = '';
       cleanNim = DEV_DEFAULT_ID;
     } else if (isClaimRole) {
-      if (!selectedClaim) {
+      if (inviteStatus !== 'valid' || !activeInvite || !selectedClaim) {
         setFormError(
-          `Pilih nama Anda dari daftar profil ${role === 'dosen' ? 'Dosen' : 'Staf / Tendik'} terlebih dahulu untuk mengklaim akun.`
+          `Klaim profil ${role === 'dosen' ? 'Dosen' : 'Staf / Tendik'} hanya dapat dilakukan melalui tautan undangan sekali pakai dari ${DEV_DISPLAY_NAME} / PDTI.`
         );
         return;
       }
@@ -265,7 +325,8 @@ export function AuthGate({
       }
 
       if (profile && profile.verificationStatus === 'rejected') {
-        await updateDoc(doc(db, 'users', authUser.uid), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'users', authUser.uid), {
           displayName: cleanName,
           faculty: '',
           studyProgram: cleanProdi,
@@ -273,11 +334,23 @@ export function AuthGate({
           batchYear: role === 'mahasiswa' ? cleanBatch : '',
           classGroup: cleanClassGroup,
           bio: cleanBio,
+          photoUrl: selectedClaim?.photoUrl || profile.photoUrl || '',
           claimedProfileId: selectedClaim?.uid || profile.claimedProfileId || '',
           verificationStatus: 'pending',
           rejectionReason: '',
           updatedAt: serverTimestamp(),
         });
+        if (isClaimRole && activeInvite) {
+          batch.update(doc(db, 'profile_invites', activeInvite.token), {
+            status: 'used',
+            usedBy: authUser.uid,
+            usedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        if (isClaimRole && activeInvite) {
+          onClearInvite?.();
+        }
         setEditingRejected(false);
       } else {
         const assignedRole: UserRole = isBootstrappedAdmin ? 'admin' : role;
@@ -300,6 +373,13 @@ export function AuthGate({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (isClaimRole && activeInvite) {
+          batch.update(doc(db, 'profile_invites', activeInvite.token), {
+            status: 'used',
+            usedBy: authUser.uid,
+            usedAt: serverTimestamp(),
+          });
+        }
         if (!isBootstrappedAdmin && assignedRole === 'mahasiswa') {
           const nimKey = makeNimRegistryKey(cleanNim);
           batch.set(doc(db, 'nim_registry', nimKey), {
@@ -315,6 +395,9 @@ export function AuthGate({
           });
         }
         await batch.commit();
+        if (isClaimRole && activeInvite) {
+          onClearInvite?.();
+        }
       }
       await onRefreshProfile();
     } catch (error) {
@@ -372,11 +455,18 @@ export function AuthGate({
 
         <main className="flex-1 w-full max-w-6xl mx-auto px-5 py-6 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
           <div className="lg:col-span-6 space-y-6">
-            {wallReason && (
+            {inviteToken ? (
+              <div className="px-4 py-3 rounded-xl bg-[#673A94]/10 dark:bg-[#673A94]/25 border border-[#673A94]/25 flex items-start gap-2.5 text-xs font-semibold text-[#4B2770] dark:text-[#E2C2FF]">
+                <Link2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Anda membuka tautan undangan aktivasi profil Baruga USY. Silakan masuk dengan Akun Google Anda untuk memverifikasi dan mengklaim profil.
+                </span>
+              </div>
+            ) : wallReason ? (
               <div className="px-4 py-3 rounded-xl bg-[#673A94]/10 dark:bg-[#673A94]/25 border border-[#673A94]/20 text-xs font-semibold text-[#4B2770] dark:text-[#E2C2FF]">
                 Masuk atau aktifkan akun civitas USY untuk {wallReason}.
               </div>
-            )}
+            ) : null}
 
             <div className="flex items-center gap-3">
               <img
@@ -428,7 +518,9 @@ export function AuthGate({
 
           <div className="lg:col-span-6">
             <div className="relative rounded-2xl overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] bg-[#1D2033] aspect-[16/11] lg:aspect-[4/3]">
-              {!heroError ? (
+              {!heroBannerReady ? (
+                <div className="w-full h-full bg-[#1E2235] animate-pulse" aria-hidden="true" />
+              ) : !heroError ? (
                 <img
                   src={heroBannerUrl || HERO_CAMPUS_PHOTO}
                   alt="Suasana halaman kampus Universitas Syekh Yusuf Al Makassari Gowa"
@@ -520,123 +612,42 @@ export function AuthGate({
               </p>
             </div>
 
-            {!isBootstrappedAdmin && unclaimedProfiles.length > 0 && (
-              <div className="rounded-xl border border-[#673A94]/25 bg-[#673A94]/6 dark:bg-[#673A94]/18 p-3.5 space-y-2.5">
-                {selectedClaim ? (
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <UserAvatar
-                        name={selectedClaim.displayName}
-                        role={selectedClaim.role}
-                        photoUrl={selectedClaim.photoUrl}
-                        className="w-9 h-9"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#4B2770] dark:text-[#E2C2FF] truncate">
-                          Mengklaim: {selectedClaim.displayName}
-                        </div>
-                        <div className="text-[11px] text-[#585E75] dark:text-[#A4AAC2] truncate">
-                          {roleLabel(selectedClaim.role)} &middot; {selectedClaim.studyProgram}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedClaim(null)}
-                      className="p-1.5 rounded-lg text-[#585E75] hover:bg-white/60 dark:hover:bg-[#1E2233] cursor-pointer shrink-0"
-                      title="Batalkan klaim"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setShowClaimPicker((v) => !v)}
-                      className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <UserCheck className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-[#4B2770] dark:text-[#E2C2FF]">
-                            Dosen atau Staf / Tendik? Klaim Profil Anda
-                          </div>
-                          <div className="text-[11px] text-[#585E75] dark:text-[#A4AAC2]">
-                            {unclaimedProfiles.length} profil sudah disiapkan Pangkalan Data USY.
-                          </div>
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold text-[#673A94] dark:text-[#CFA6F7] shrink-0">
-                        {showClaimPicker ? 'Tutup' : 'Cari'}
-                      </span>
-                    </button>
+            {!isBootstrappedAdmin && inviteToken && inviteStatus === 'loading' && (
+              <div className="rounded-xl border border-[#673A94]/25 bg-[#673A94]/6 dark:bg-[#673A94]/18 p-3.5 text-xs text-[#4B2770] dark:text-[#E2C2FF] flex items-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                Memeriksa tautan undangan profil...
+              </div>
+            )}
 
-                    {showClaimPicker && (
-                      <div className="space-y-2 pt-1">
-                        <div className="relative">
-                          <Search className="w-3.5 h-3.5 text-[#69708A] absolute left-3 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            value={claimSearch}
-                            onChange={(e) => setClaimSearch(e.target.value)}
-                            placeholder="Cari nama, prodi, atau jabatan..."
-                            className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] focus:outline-none"
-                          />
-                        </div>
-                        <div className="max-h-48 overflow-y-auto space-y-1.5">
-                          {loadingUnclaimed ? (
-                            <div className="text-xs text-[#69708A] py-2 text-center">Memuat...</div>
-                          ) : (
-                            unclaimedProfiles
-                              .filter((p) => {
-                                const q = claimSearch.trim().toLowerCase();
-                                if (!q) return true;
-                                return `${p.displayName} ${p.studyProgram} ${p.staffUnit || ''}`
-                                  .toLowerCase()
-                                  .includes(q);
-                              })
-                              .map((p) => (
-                                <button
-                                  key={p.uid}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedClaim(p);
-                                    if (p.role === 'dosen' || p.role === 'staf') setRole(p.role);
-                                    setDisplayName(p.displayName);
-                                    setStudyProgram(p.studyProgram || STUDY_PROGRAMS[0]);
-                                    setStaffUnit(p.staffUnit || '');
-                                    setNimNidn('');
-                                    setBio(p.bio || '');
-                                    setShowClaimPicker(false);
-                                  }}
-                                  className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] hover:border-[#673A94]/50 text-left cursor-pointer"
-                                >
-                                  <UserAvatar
-                                    name={p.displayName}
-                                    role={p.role}
-                                    photoUrl={p.photoUrl}
-                                    className="w-8 h-8"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="text-xs font-bold truncate">{p.displayName}</div>
-                                    <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
-                                      {roleLabel(p.role)}
-                                      {p.studyProgram ? ` · ${p.studyProgram}` : ''}
-                                      {p.staffUnit ? ` · ${p.staffUnit}` : ''}
-                                    </div>
-                                  </div>
-                                  <span className="text-[11px] font-semibold text-[#673A94] dark:text-[#CFA6F7] shrink-0">
-                                    Pilih
-                                  </span>
-                                </button>
-                              ))
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </>
+            {!isBootstrappedAdmin && inviteToken && inviteStatus === 'invalid' && (
+              <div className="rounded-xl border border-[#C62C90]/35 bg-[#FDF0F8] dark:bg-[#C62C90]/15 p-3.5 space-y-2">
+                <div className="flex items-start gap-2 text-xs text-[#911A68] dark:text-[#F4A4D6] leading-relaxed">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{inviteError}</span>
+                </div>
+                {onClearInvite && (
+                  <button
+                    type="button"
+                    onClick={onClearInvite}
+                    className="text-[11px] font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:underline cursor-pointer"
+                  >
+                    Tutup pemberitahuan undangan
+                  </button>
                 )}
+              </div>
+            )}
+
+            {!isBootstrappedAdmin && inviteStatus === 'valid' && activeInvite && selectedClaim && (
+              <div className="rounded-xl border border-[#673A94]/30 bg-[#673A94]/8 dark:bg-[#673A94]/20 p-3.5 flex items-center gap-3">
+                <UserCheck className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
+                <div className="min-w-0 text-xs leading-snug">
+                  <div className="font-bold text-[#4B2770] dark:text-[#E2C2FF]">
+                    Undangan sekali pakai terverifikasi
+                  </div>
+                  <div className="text-[11px] text-[#585E75] dark:text-[#A4AAC2]">
+                    Tautan ini khusus untuk aktivasi profil <strong>{selectedClaim.displayName}</strong>.
+                  </div>
+                </div>
               </div>
             )}
 
@@ -684,19 +695,17 @@ export function AuthGate({
                           onClick={() => {
                             setRole(key);
                             setFormError('');
-                            setClaimSearch('');
                             if (key === 'dosen' || key === 'staf') {
-                              setSelectedClaim(null);
-                              setDisplayName('');
-                              setNimNidn('');
-                              setStaffUnit('');
-                              setShowClaimPicker(true);
-                              if (unclaimedProfiles.length === 0) {
-                                loadUnclaimedProfiles();
+                              if (activeInvite && activeInvite.targetRole === key && selectedClaim) {
+                                setDisplayName(selectedClaim.displayName);
+                                setStudyProgram(selectedClaim.studyProgram || NON_PRODI_OPTION);
+                                setStaffUnit(selectedClaim.staffUnit || '');
+                              } else {
+                                setDisplayName('');
+                                setNimNidn('');
+                                setStaffUnit('');
                               }
                             } else {
-                              setSelectedClaim(null);
-                              setShowClaimPicker(false);
                               setDisplayName(authUser.displayName || '');
                               if (studyProgram === NON_PRODI_OPTION) {
                                 setStudyProgram(STUDY_PROGRAMS[0]);
@@ -716,201 +725,89 @@ export function AuthGate({
                   </div>
 
                   {role === 'dosen' || role === 'staf' ? (
-                    (() => {
-                      const roleClaims = unclaimedProfiles.filter((p) => p.role === role);
-                      const filteredClaims = roleClaims.filter((p) => {
-                        const q = claimSearch.trim().toLowerCase();
-                        if (!q) return true;
-                        return `${p.displayName} ${p.studyProgram} ${p.staffUnit || ''}`
-                          .toLowerCase()
-                          .includes(q);
-                      });
-
-                      return (
-                        <>
-                          <div className="space-y-1.5">
-                            <label className="block text-xs font-semibold text-[#454B63] dark:text-[#C7CCE0]">
-                              Klaim Profil {role === 'dosen' ? 'Dosen' : 'Staf / Tendik'}
-                            </label>
-
-                            {selectedClaim ? (
-                              <div className="rounded-xl border border-[#673A94]/30 bg-[#673A94]/6 dark:bg-[#673A94]/18 p-3 space-y-2.5">
-                                <div className="flex items-center justify-between gap-2.5">
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <UserAvatar
-                                      name={selectedClaim.displayName}
-                                      role={selectedClaim.role}
-                                      photoUrl={selectedClaim.photoUrl}
-                                      className="w-10 h-10"
-                                    />
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-bold text-[#4B2770] dark:text-[#E2C2FF] truncate">
-                                        {selectedClaim.displayName}
-                                      </div>
-                                      <div className="text-[11px] text-[#585E75] dark:text-[#A4AAC2] truncate">
-                                        {roleLabel(selectedClaim.role)}
-                                        {selectedClaim.studyProgram && selectedClaim.studyProgram !== NON_PRODI_OPTION
-                                          ? ` · ${selectedClaim.studyProgram}`
-                                          : ''}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedClaim(null);
-                                      setDisplayName('');
-                                      setNimNidn('');
-                                      setShowClaimPicker(true);
-                                    }}
-                                    className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#1E2233] text-[11px] font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:bg-white cursor-pointer shrink-0"
-                                  >
-                                    Ganti
-                                  </button>
-                                </div>
-
-                                <div className="grid grid-cols-1 gap-1.5 pt-2 border-t border-[#673A94]/15 text-[11px]">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-[#585E75] dark:text-[#A4AAC2]">Program Studi</span>
-                                    <span className="font-semibold text-right inline-flex items-center gap-1">
-                                      <Lock className="w-3 h-3 opacity-60" />
-                                      {selectedClaim.studyProgram || NON_PRODI_OPTION}
-                                    </span>
-                                  </div>
-                                  {selectedClaim.staffUnit && (
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="text-[#585E75] dark:text-[#A4AAC2]">Jabatan / Unit</span>
-                                      <span className="font-semibold text-right inline-flex items-center gap-1">
-                                        <Lock className="w-3 h-3 opacity-60" />
-                                        {selectedClaim.staffUnit}
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="space-y-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShowClaimPicker((v) => !v);
-                                    if (!showClaimPicker && unclaimedProfiles.length === 0) {
-                                      loadUnclaimedProfiles();
-                                    }
-                                  }}
-                                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#FAFBFD] dark:bg-[#0F121D] text-sm text-left cursor-pointer hover:border-[#673A94]/40"
-                                >
-                                  <span className="flex items-center gap-2 text-[#585E75] dark:text-[#9AA1BA] min-w-0 truncate">
-                                    <UserCheck className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
-                                    {loadingUnclaimed
-                                      ? 'Memuat daftar profil...'
-                                      : `Pilih nama Anda (${roleClaims.length} tersedia)`}
-                                  </span>
-                                  <ChevronDown
-                                    className={`w-4 h-4 text-[#69708A] shrink-0 transition-transform ${
-                                      showClaimPicker ? 'rotate-180' : ''
-                                    }`}
-                                  />
-                                </button>
-
-                                {showClaimPicker && (
-                                  <div className="rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#121520] p-2.5 space-y-2 shadow-sm">
-                                    <div className="relative">
-                                      <Search className="w-3.5 h-3.5 text-[#69708A] absolute left-3 top-1/2 -translate-y-1/2" />
-                                      <input
-                                        type="text"
-                                        value={claimSearch}
-                                        onChange={(e) => setClaimSearch(e.target.value)}
-                                        placeholder="Ketik nama, prodi, atau jabatan..."
-                                        className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-[#E4E7F0] dark:border-[#262B3D] bg-[#FAFBFD] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/30"
-                                      />
-                                    </div>
-
-                                    {loadingUnclaimed ? (
-                                      <div className="py-4 text-center text-xs text-[#69708A]">
-                                        Memuat profil {role === 'dosen' ? 'Dosen' : 'Staf / Tendik'}...
-                                      </div>
-                                    ) : filteredClaims.length === 0 ? (
-                                      <div className="p-3 rounded-lg bg-[#F6F7FA] dark:bg-[#0F121D] text-xs text-[#585E75] dark:text-[#A4AAC2] flex items-start gap-2 leading-relaxed">
-                                        <AlertCircle className="w-4 h-4 shrink-0 text-[#673A94] mt-0.5" />
-                                        <span>
-                                          {roleClaims.length === 0
-                                            ? `Belum ada profil ${role === 'dosen' ? 'Dosen' : 'Staf / Tendik'} yang siap diklaim. Silakan hubungi dev-01 untuk menambahkan profil Anda.`
-                                            : 'Nama tidak ditemukan. Coba kata kunci lain.'}
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5">
-                                        {filteredClaims.map((p) => (
-                                          <button
-                                            key={p.uid}
-                                            type="button"
-                                            onClick={() => {
-                                              setSelectedClaim(p);
-                                              setDisplayName(p.displayName);
-                                              setStudyProgram(p.studyProgram || NON_PRODI_OPTION);
-                                              setStaffUnit(p.staffUnit || '');
-                                              setNimNidn('');
-                                              setBio(p.bio || '');
-                                              setShowClaimPicker(false);
-                                              setFormError('');
-                                            }}
-                                            className="w-full flex items-center gap-2.5 p-2 rounded-lg border border-transparent hover:border-[#673A94]/30 hover:bg-[#673A94]/5 dark:hover:bg-[#673A94]/15 text-left cursor-pointer"
-                                          >
-                                            <UserAvatar
-                                              name={p.displayName}
-                                              role={p.role}
-                                              photoUrl={p.photoUrl}
-                                              className="w-8 h-8"
-                                            />
-                                            <div className="min-w-0 flex-1">
-                                              <div className="text-xs font-bold truncate">{p.displayName}</div>
-                                              <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
-                                                {p.studyProgram && p.studyProgram !== NON_PRODI_OPTION
-                                                  ? p.studyProgram
-                                                  : roleLabel(p.role)}
-                                                {p.staffUnit ? ` · ${p.staffUnit}` : ''}
-                                              </div>
-                                            </div>
-                                            <span className="text-[11px] font-semibold text-[#673A94] dark:text-[#CFA6F7] shrink-0">
-                                              Klaim
-                                            </span>
-                                          </button>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
-                              Nama, prodi, dan jabatan dikunci sesuai pangkalan data kampus. Perubahan hanya dapat dilakukan oleh {DEV_DISPLAY_NAME}.
-                            </p>
-                          </div>
-
-                          {selectedClaim && (
-                            <div className="space-y-1.5">
-                              <label className="block text-xs font-semibold text-[#454B63] dark:text-[#C7CCE0]">
-                                Konfirmasi {idFieldLabel}
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                maxLength={VALIDATION_LIMITS.nimNidnMax}
-                                value={nimNidn}
-                                onChange={(e) => setNimNidn(e.target.value)}
-                                placeholder={`Masukkan ${idFieldLabel} untuk verifikasi`}
-                                className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#FAFBFD] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40"
+                    inviteStatus === 'valid' && activeInvite && activeInvite.targetRole === role && selectedClaim ? (
+                      <>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-semibold text-[#454B63] dark:text-[#C7CCE0]">
+                            Profil {role === 'dosen' ? 'Dosen' : 'Staf / Tendik'} Terundang
+                          </label>
+                          <div className="rounded-xl border border-[#673A94]/30 bg-[#673A94]/6 dark:bg-[#673A94]/18 p-3 space-y-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <UserAvatar
+                                name={selectedClaim.displayName}
+                                role={selectedClaim.role}
+                                photoUrl={selectedClaim.photoUrl}
+                                className="w-10 h-10"
                               />
-                              <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
-                                Demi keamanan, nomor identitas harus cocok dengan profil yang dipilih.
-                              </p>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#4B2770] dark:text-[#E2C2FF] truncate">
+                                  {selectedClaim.displayName}
+                                </div>
+                                <div className="text-[11px] text-[#585E75] dark:text-[#A4AAC2] truncate">
+                                  {roleLabel(selectedClaim.role)}
+                                  {selectedClaim.studyProgram && selectedClaim.studyProgram !== NON_PRODI_OPTION
+                                    ? ` · ${selectedClaim.studyProgram}`
+                                    : ''}
+                                </div>
+                              </div>
                             </div>
-                          )}
-                        </>
-                      );
-                    })()
+
+                            <div className="grid grid-cols-1 gap-1.5 pt-2 border-t border-[#673A94]/15 text-[11px]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#585E75] dark:text-[#A4AAC2]">Program Studi</span>
+                                <span className="font-semibold text-right inline-flex items-center gap-1">
+                                  <Lock className="w-3 h-3 opacity-60" />
+                                  {selectedClaim.studyProgram || NON_PRODI_OPTION}
+                                </span>
+                              </div>
+                              {selectedClaim.staffUnit && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[#585E75] dark:text-[#A4AAC2]">Jabatan / Unit</span>
+                                  <span className="font-semibold text-right inline-flex items-center gap-1">
+                                    <Lock className="w-3 h-3 opacity-60" />
+                                    {selectedClaim.staffUnit}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                            Nama, prodi, dan jabatan dikunci sesuai pangkalan data kampus. Perubahan hanya dapat dilakukan oleh {DEV_DISPLAY_NAME}.
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-semibold text-[#454B63] dark:text-[#C7CCE0]">
+                            Konfirmasi {idFieldLabel}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={VALIDATION_LIMITS.nimNidnMax}
+                            value={nimNidn}
+                            onChange={(e) => setNimNidn(e.target.value)}
+                            placeholder={`Masukkan ${idFieldLabel} untuk verifikasi`}
+                            className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#FAFBFD] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40"
+                          />
+                          <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                            Demi keamanan, nomor identitas harus cocok dengan profil undangan. Setelah dikirim, {DEV_DISPLAY_NAME} akan menyelesaikan persetujuan akhir.
+                          </p>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="rounded-xl border border-[#E4E7F0] dark:border-[#262B3D] bg-[#F6F7FA] dark:bg-[#0F121D] p-4 space-y-2">
+                        <div className="flex items-center gap-2 text-xs font-bold text-[#111322] dark:text-[#F1F3FA]">
+                          <Lock className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
+                          Aktivasi {role === 'dosen' ? 'Dosen' : 'Staf / Tendik'} Melalui Undangan
+                        </div>
+                        <p className="text-xs text-[#585E75] dark:text-[#A4AAC2] leading-relaxed">
+                          Untuk mencegah penyamaran akun, klaim profil {role === 'dosen' ? 'Dosen' : 'Staf / Tendik'} tidak dibuka secara umum dan hanya bisa diakses lewat <strong>tautan undangan sekali pakai</strong> dari {DEV_DISPLAY_NAME} / PDTI.
+                        </p>
+                        <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2] leading-relaxed">
+                          Silakan minta tautan undangan pribadi Anda melalui PDTI / {DEV_DISPLAY_NAME}, lalu buka kembali tautan tersebut dengan Akun Google ini.
+                        </p>
+                      </div>
+                    )
                   ) : (
                     <>
                       <div className="space-y-1.5">
@@ -989,8 +886,8 @@ export function AuthGate({
                         />
                       </div>
 
-                      <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
-                        Satu NIM hanya dapat terhubung dengan satu akun Google untuk mencegah penyalahgunaan akun mahasiswa.
+                      <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2] leading-relaxed">
+                        Satu NIM hanya dapat terhubung dengan satu akun Google. Jika NIM Anda sudah dipakai akun lain, segera laporkan ke PDTI / {DEV_DISPLAY_NAME} dengan bukti KTM atau Siakad agar akun dapat direset.
                       </p>
                     </>
                   )}
@@ -1029,7 +926,12 @@ export function AuthGate({
                 )}
                 <button
                   type="submit"
-                  disabled={submitting || (!isBootstrappedAdmin && (role === 'dosen' || role === 'staf') && !selectedClaim)}
+                  disabled={
+                    submitting ||
+                    (!isBootstrappedAdmin &&
+                      (role === 'dosen' || role === 'staf') &&
+                      (inviteStatus !== 'valid' || !activeInvite || activeInvite.targetRole !== role || !selectedClaim))
+                  }
                   className="flex-1 py-3 px-4 rounded-xl bg-pdti-gradient text-white text-sm font-semibold hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
                 >
                   {submitting
@@ -1037,7 +939,7 @@ export function AuthGate({
                     : isBootstrappedAdmin
                     ? 'Aktifkan Akun dev-01'
                     : role === 'dosen' || role === 'staf'
-                    ? 'Ajukan Klaim Profil'
+                    ? 'Kirim Aktivasi Undangan'
                     : 'Kirim untuk Verifikasi'}
                 </button>
               </div>

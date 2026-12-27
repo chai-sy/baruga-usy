@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getInitials } from '../lib/constants';
 import { UserRole } from '../types';
 
@@ -22,9 +22,24 @@ export function UserAvatar({
   isOnline,
 }: UserAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(() => Boolean(photoUrl && photoUrl.startsWith('data:')));
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setImgFailed(false);
+    if (!photoUrl) {
+      setImgLoaded(false);
+      return;
+    }
+    if (photoUrl.startsWith('data:')) {
+      setImgLoaded(true);
+      return;
+    }
+    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+      setImgLoaded(true);
+    } else {
+      setImgLoaded(false);
+    }
   }, [photoUrl]);
 
   const cleanPhoto = photoUrl && !imgFailed ? photoUrl : '';
@@ -39,13 +54,25 @@ export function UserAvatar({
       : 'bg-[#3E4095]';
 
   const avatarEl = cleanPhoto ? (
-    <img
-      src={cleanPhoto}
-      alt={name}
-      onError={() => setImgFailed(true)}
-      referrerPolicy="no-referrer"
-      className={`${className} rounded-full object-cover shrink-0 bg-[#E4E7F0] dark:bg-[#262B3D]`}
-    />
+    <span className={`relative inline-block ${className} rounded-full overflow-hidden shrink-0 bg-[#E4E7F0] dark:bg-[#262B3D]`}>
+      {!imgLoaded && (
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 bg-[#DDE1EE] dark:bg-[#2A3045] animate-pulse"
+        />
+      )}
+      <img
+        ref={imgRef}
+        src={cleanPhoto}
+        alt={name}
+        onLoad={() => setImgLoaded(true)}
+        onError={() => setImgFailed(true)}
+        referrerPolicy="no-referrer"
+        className={`w-full h-full object-cover transition-opacity duration-150 ${
+          imgLoaded ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    </span>
   ) : (
     <div
       className={`${className} rounded-full ${fallbackBg} text-white ${textClassName} font-bold flex items-center justify-center shrink-0 select-none`}

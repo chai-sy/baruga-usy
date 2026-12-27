@@ -38,6 +38,7 @@ interface PublicTimelineViewProps {
   profile: UserProfile | null;
   isDark: boolean;
   heroBannerUrl?: string;
+  heroBannerReady?: boolean;
   onToggleTheme: () => void;
   onOpenAuthWall: (reason: string) => void;
 }
@@ -49,6 +50,7 @@ export function PublicTimelineView({
   profile,
   isDark,
   heroBannerUrl,
+  heroBannerReady = true,
   onToggleTheme,
   onOpenAuthWall,
 }: PublicTimelineViewProps) {
@@ -269,7 +271,9 @@ export function PublicTimelineView({
 
             {/* Compact Editorial Hero Card inviting visitors to explore & join */}
             <div className="relative rounded-2xl overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] bg-[#16192B]">
-              {!heroError ? (
+              {!heroBannerReady ? (
+                <div className="w-full h-40 sm:h-48 bg-[#1E2235] animate-pulse" aria-hidden="true" />
+              ) : !heroError ? (
                 <img
                   src={heroBannerUrl || HERO_CAMPUS_PHOTO}
                   alt="Halaman Universitas Syekh Yusuf Al Makassari Gowa"

@@ -451,6 +451,23 @@ export function makeSafeId(prefix = 'id'): string {
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '');
 }
 
+export function makeInviteToken(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const bytes = new Uint8Array(24);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let rand = '';
+  for (let i = 0; i < bytes.length; i++) {
+    rand += alphabet[bytes[i] % alphabet.length];
+  }
+  return `inv_${rand}`;
+}
+
 export const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
 export function isUserOnline(

@@ -342,7 +342,7 @@ service cloud.firestore {
       ]) &&
       isValidId(data.reporterId) &&
       data.reporterName is string && data.reporterName.size() >= 2 && data.reporterName.size() <= 80 &&
-      data.targetType in ['post', 'comment', 'page'] &&
+      data.targetType in ['post', 'comment', 'page', 'user'] &&
       isValidId(data.targetId) &&
       data.postId is string && data.postId.size() <= 128 &&
       data.targetPreview is string && data.targetPreview.size() <= 200 &&
@@ -351,6 +351,30 @@ service cloud.firestore {
       data.adminNote is string && data.adminNote.size() <= 300 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidProfileInvite(data) {
+      return data.keys().hasAll([
+        'token', 'presetId', 'targetName', 'targetRole',
+        'targetStudyProgram', 'targetStaffUnit', 'status',
+        'createdBy', 'usedBy', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'token', 'presetId', 'targetName', 'targetRole',
+        'targetStudyProgram', 'targetStaffUnit', 'status',
+        'createdBy', 'usedBy', 'createdAt', 'usedAt'
+      ]) &&
+      isValidId(data.token) &&
+      isValidId(data.presetId) &&
+      data.targetName is string && data.targetName.size() >= 2 && data.targetName.size() <= 80 &&
+      data.targetRole in ['dosen', 'staf'] &&
+      data.targetStudyProgram is string && data.targetStudyProgram.size() <= 100 &&
+      data.targetStaffUnit is string && data.targetStaffUnit.size() <= 80 &&
+      data.status in ['active', 'used', 'revoked'] &&
+      isValidId(data.createdBy) &&
+      (data.usedBy == '' || isValidId(data.usedBy)) &&
+      data.createdAt is timestamp &&
+      (!('usedAt' in data) || data.usedAt is timestamp);
     }
 
     // ---------------------------------------------------------
@@ -401,7 +425,6 @@ service cloud.firestore {
         (isVerifiedCivitas() && existing().verificationStatus == 'verified')
       );
       allow list: if isAdmin() ||
-        (isVerifiedEmail() && existing().claimStatus == 'unclaimed') ||
         (isVerifiedCivitas() && existing().verificationStatus == 'verified');
 
       allow create: if isVerifiedEmail() &&
@@ -834,6 +857,47 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
 
       allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Single-Use Profile Invite Links (created/listed by dev-01 only)
+    // ---------------------------------------------------------
+    match /profile_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || isVerifiedEmail());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(inviteId) &&
+        isValidProfileInvite(incoming()) &&
+        incoming().token == inviteId &&
+        incoming().status == 'active' &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().usedBy == '' &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(incoming().presetId)) &&
+        get(/databases/$(database)/documents/users/$(incoming().presetId)).data.claimStatus == 'unclaimed';
+
+      allow update: if isValidId(inviteId) &&
+        isValidProfileInvite(incoming()) &&
+        incoming().token == existing().token &&
+        incoming().presetId == existing().presetId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+            incoming().status == 'revoked') ||
+          (isVerifiedEmail() &&
+            existing().status == 'active' &&
+            incoming().status == 'used' &&
+            incoming().usedBy == request.auth.uid &&
+            incoming().usedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedBy', 'usedAt']) &&
+            existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.claimedProfileId == existing().presetId)
+        );
+
+      allow delete: if isAdmin() && isValidId(inviteId);
     }
 
     // ---------------------------------------------------------

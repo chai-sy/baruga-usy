@@ -171,7 +171,7 @@ export interface ReportItem {
   id: string;
   reporterId: string;
   reporterName: string;
-  targetType: 'post' | 'comment' | 'page';
+  targetType: 'post' | 'comment' | 'page' | 'user';
   targetId: string;
   postId: string;
   targetPreview: string;
@@ -180,6 +180,20 @@ export interface ReportItem {
   adminNote: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface ProfileInvite {
+  token: string;
+  presetId: string;
+  targetName: string;
+  targetRole: 'dosen' | 'staf';
+  targetStudyProgram: string;
+  targetStaffUnit: string;
+  status: 'active' | 'used' | 'revoked';
+  createdBy: string;
+  usedBy: string;
+  createdAt?: Timestamp | null;
+  usedAt?: Timestamp | null;
 }
 
 export interface TimetableEntry {

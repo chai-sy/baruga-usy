@@ -28,6 +28,8 @@ import {
   Bell,
   BellOff,
   CalendarDays,
+  ExternalLink,
+  Flag,
   Home,
   LayoutGrid,
   LogOut,
@@ -35,6 +37,7 @@ import {
   Moon,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   User as UserIcon,
@@ -149,7 +152,20 @@ export default function App() {
   const [bookmarkedPostIds, setBookmarkedPostIds] = useState<Set<string>>(new Set());
   const [followedPageIds, setFollowedPageIds] = useState<Set<string>>(new Set());
 
-  const [heroBannerUrl, setHeroBannerUrl] = useState<string>('');
+  const [heroBannerUrl, setHeroBannerUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('baruga_hero_banner_url') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [heroBannerReady, setHeroBannerReady] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('baruga_hero_banner_known') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [reminderPref, setReminderPref] = useState<ClassReminderPreference>(() => {
     try {
       return getClassReminderPreference();
@@ -163,6 +179,22 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [msgSoundOn, setMsgSoundOn] = useState<boolean>(() => getMessageSoundEnabled());
   const [showOnlineOn, setShowOnlineOn] = useState<boolean>(() => getShowOnlineEnabled());
+  const [inviteToken, setInviteToken] = useState<string>(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('invite')?.trim() || '';
+      if (fromUrl) {
+        sessionStorage.setItem('baruga_invite_token', fromUrl);
+        return fromUrl;
+      }
+      return sessionStorage.getItem('baruga_invite_token') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showSecurityReportForm, setShowSecurityReportForm] = useState(false);
+  const [securityReportReason, setSecurityReportReason] = useState('');
+  const [submittingSecurityReport, setSubmittingSecurityReport] = useState(false);
+  const [securityReportMsg, setSecurityReportMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const chatTimestampsRef = useRef<Record<string, number>>({});
   const chatListenerPrimedRef = useRef(false);
   const msgSoundRef = useRef(msgSoundOn);
@@ -183,6 +215,65 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleClearInvite = useCallback(() => {
+    setInviteToken('');
+    try {
+      sessionStorage.removeItem('baruga_invite_token');
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('invite')) {
+        url.searchParams.delete('invite');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // ignore storage / history errors
+    }
+  }, []);
+
+  const handleSubmitSecurityReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const cleanReason = securityReportReason.trim().slice(0, 500);
+    if (cleanReason.length < 5) {
+      setSecurityReportMsg({
+        type: 'err',
+        text: 'Mohon jelaskan kronologi singkat minimal 5 karakter.',
+      });
+      return;
+    }
+    setSubmittingSecurityReport(true);
+    setSecurityReportMsg(null);
+    try {
+      const reportRef = doc(collection(db, 'reports'));
+      await setDoc(reportRef, {
+        reporterId: profile.uid,
+        reporterName: profile.displayName,
+        targetType: 'user',
+        targetId: profile.uid,
+        postId: '',
+        targetPreview: profile.displayName,
+        reason: cleanReason,
+        status: 'open',
+        adminNote: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setSecurityReportReason('');
+      setShowSecurityReportForm(false);
+      setSecurityReportMsg({
+        type: 'ok',
+        text: `Laporan terkirim ke ${DEV_DISPLAY_NAME} / PDTI. Silakan amankan Akun Google Anda lewat tautan di atas.`,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'reports');
+      setSecurityReportMsg({
+        type: 'err',
+        text: 'Gagal mengirim laporan. Silakan coba lagi.',
+      });
+    } finally {
+      setSubmittingSecurityReport(false);
+    }
+  };
 
   // Capture PWA install prompt (Android/Chrome free install without APK/Play Store)
   useEffect(() => {
@@ -258,12 +349,26 @@ export default function App() {
     const loadBanner = async () => {
       try {
         const snap = await getDoc(doc(db, 'settings', 'app'));
-        if (active && snap.exists()) {
-          const data = snap.data() as { heroImageUrl?: string };
-          setHeroBannerUrl(typeof data.heroImageUrl === 'string' ? data.heroImageUrl : '');
+        if (!active) return;
+        const nextUrl =
+          snap.exists() && typeof (snap.data() as { heroImageUrl?: string }).heroImageUrl === 'string'
+            ? (snap.data() as { heroImageUrl: string }).heroImageUrl
+            : '';
+        setHeroBannerUrl(nextUrl);
+        try {
+          if (nextUrl) {
+            localStorage.setItem('baruga_hero_banner_url', nextUrl);
+          } else {
+            localStorage.removeItem('baruga_hero_banner_url');
+          }
+          localStorage.setItem('baruga_hero_banner_known', '1');
+        } catch {
+          // ignore storage quota errors
         }
       } catch {
-        // fallback to default bundled hero image
+        // fallback to default bundled hero image once request finishes
+      } finally {
+        if (active) setHeroBannerReady(true);
       }
     };
     loadBanner();
@@ -281,6 +386,17 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
       setHeroBannerUrl(url);
+      setHeroBannerReady(true);
+      try {
+        if (url) {
+          localStorage.setItem('baruga_hero_banner_url', url);
+        } else {
+          localStorage.removeItem('baruga_hero_banner_url');
+        }
+        localStorage.setItem('baruga_hero_banner_known', '1');
+      } catch {
+        // ignore storage quota errors
+      }
     },
     [profile]
   );
@@ -296,47 +412,56 @@ export default function App() {
     if (prof.verificationStatus !== 'verified' && !isAdmin) return;
     setLoadingData(true);
     try {
-      // 1. Posts (active for everyone; sorted client-side to avoid composite index requirements)
+      // Load posts, pages, and users in parallel so posts never render with missing author/page photos
       const postsQuery = isAdmin
         ? query(collection(db, 'posts'), limit(POST_PAGE_SIZE))
         : query(collection(db, 'posts'), where('status', '==', 'active'), limit(POST_PAGE_SIZE));
-      const postSnap = await getDocs(postsQuery);
+      const usersQuery = isAdmin
+        ? query(collection(db, 'users'), limit(200))
+        : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150));
+
+      const pagesPromise = isAdmin
+        ? getDocs(query(collection(db, 'pages'), limit(60))).then((pSnap) => {
+            const pageMap = new Map<string, CampusPage>();
+            pSnap.docs.forEach((d) =>
+              pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+            );
+            return Array.from(pageMap.values());
+          })
+        : Promise.all([
+            getDocs(query(collection(db, 'pages'), where('status', '==', 'approved'), limit(50))),
+            getDocs(query(collection(db, 'pages'), where('creatorId', '==', prof.uid), limit(15))),
+          ]).then(([approvedSnap, mineSnap]) => {
+            const pageMap = new Map<string, CampusPage>();
+            approvedSnap.docs.forEach((d) =>
+              pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+            );
+            mineSnap.docs.forEach((d) =>
+              pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+            );
+            return Array.from(pageMap.values());
+          });
+
+      const [postSnap, rawPages, userSnap] = await Promise.all([
+        getDocs(postsQuery),
+        pagesPromise,
+        getDocs(usersQuery),
+      ]);
+
       const loadedPosts = postSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<PostItem, 'id'>) }))
         .filter((p) => isAdmin || p.status === 'active')
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      const loadedPages = rawPages.sort(
+        (a, b) => (b.followerCount || 0) - (a.followerCount || 0)
+      );
+      const loadedUsers = userSnap.docs.map((d) => d.data() as UserProfile);
+
+      setUsers(loadedUsers);
+      setPages(loadedPages);
       setPosts(loadedPosts);
       setLastPostDoc(postSnap.docs[postSnap.docs.length - 1] || null);
       setHasMorePosts(postSnap.docs.length >= POST_PAGE_SIZE);
-
-      // 2. Pages (Admin reads all; verified civitas reads approved + own proposals)
-      const pageMap = new Map<string, CampusPage>();
-      if (isAdmin) {
-        const pSnap = await getDocs(query(collection(db, 'pages'), limit(60)));
-        pSnap.docs.forEach((d) => pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) }));
-      } else {
-        const [approvedSnap, mineSnap] = await Promise.all([
-          getDocs(query(collection(db, 'pages'), where('status', '==', 'approved'), limit(50))),
-          getDocs(query(collection(db, 'pages'), where('creatorId', '==', prof.uid), limit(15))),
-        ]);
-        approvedSnap.docs.forEach((d) =>
-          pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
-        );
-        mineSnap.docs.forEach((d) =>
-          pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
-        );
-      }
-      const loadedPages = Array.from(pageMap.values()).sort(
-        (a, b) => (b.followerCount || 0) - (a.followerCount || 0)
-      );
-      setPages(loadedPages);
-
-      // 3. Members directory (Admin reads all for verification queue; civitas reads verified)
-      const usersQuery = isAdmin
-        ? query(collection(db, 'users'), limit(200))
-        : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150));
-      const userSnap = await getDocs(usersQuery);
-      setUsers(userSnap.docs.map((d) => d.data() as UserProfile));
 
       // 4. Chats belonging to current user
       const chatSnap = await getDocs(
@@ -1201,7 +1326,8 @@ export default function App() {
 
   // Public read-only timeline preview + interaction auth wall for signed-out / unverified visitors
   if (authLoading || !authUser || !profile || profile.verificationStatus !== 'verified') {
-    const showGate = authLoading || authWallReason !== null || (authUser && !profile);
+    const hasPendingInvite = Boolean(inviteToken);
+    const showGate = authLoading || authWallReason !== null || hasPendingInvite || (authUser && !profile);
     if (!showGate) {
       return (
         <ErrorBoundary>
@@ -1210,6 +1336,7 @@ export default function App() {
             profile={profile}
             isDark={isDark}
             heroBannerUrl={heroBannerUrl || undefined}
+            heroBannerReady={heroBannerReady}
             onToggleTheme={toggleTheme}
             onOpenAuthWall={(reason) => setAuthWallReason(reason)}
           />
@@ -1231,9 +1358,22 @@ export default function App() {
           isDark={isDark}
           onToggleTheme={toggleTheme}
           authError={authError}
-          wallReason={authWallReason || undefined}
+          wallReason={
+            authWallReason ||
+            (hasPendingInvite ? 'mengaktifkan tautan undangan profil Baruga USY' : undefined)
+          }
           heroBannerUrl={heroBannerUrl || undefined}
-          onClose={authLoading ? undefined : () => setAuthWallReason(null)}
+          heroBannerReady={heroBannerReady}
+          inviteToken={inviteToken || undefined}
+          onClearInvite={handleClearInvite}
+          onClose={
+            authLoading
+              ? undefined
+              : () => {
+                  setAuthWallReason(null);
+                  if (hasPendingInvite && !authUser) handleClearInvite();
+                }
+          }
         />
       </ErrorBoundary>
     );
@@ -1544,39 +1684,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Pull-to-refresh floating indicator & refresh confirmation toast */}
-        {(pullDistance > 12 || isRefreshing) && (
-          <div
-            className="fixed left-1/2 -translate-x-1/2 lg:left-[calc(50%+8rem)] z-40 pointer-events-none transition-transform duration-150"
-            style={{ top: `${Math.min(72, 16 + pullDistance * 0.5)}px` }}
-          >
-            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white dark:bg-[#181C2B] border border-[#DCE0EC] dark:border-[#2E344A] shadow-md text-xs font-semibold text-[#3E4095] dark:text-[#CFA6F7]">
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
-                style={
-                  isRefreshing ? undefined : { transform: `rotate(${Math.min(320, pullDistance * 4)}deg)` }
-                }
-              />
-              <span>
-                {isRefreshing
-                  ? 'Memuat ulang...'
-                  : pullDistance >= PULL_THRESHOLD
-                  ? 'Lepas untuk muat ulang'
-                  : 'Tarik untuk muat ulang'}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {refreshToast && !isRefreshing && (
-          <div className="fixed top-16 lg:top-5 left-1/2 -translate-x-1/2 lg:left-[calc(50%+8rem)] z-40 pointer-events-none">
-            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#111322] dark:bg-white text-white dark:text-[#111322] shadow-md text-xs font-semibold">
-              <RefreshCw className="w-3 h-3" />
-              Halaman diperbarui
-            </div>
-          </div>
-        )}
-
         {/* Main Viewport */}
         <main className="flex-1 lg:pl-64 pb-24 lg:pb-10">
           <div
@@ -1593,6 +1700,39 @@ export default function App() {
                   : 'xl:col-span-8 w-full min-w-0'
               }
             >
+              {/* Pull-to-refresh floating indicator & refresh confirmation toast (centered in active column) */}
+              {(pullDistance > 12 || isRefreshing) && (
+                <div className="sticky top-16 lg:top-5 z-40 h-0 overflow-visible pointer-events-none flex justify-center items-start">
+                  <div
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white dark:bg-[#181C2B] border border-[#DCE0EC] dark:border-[#2E344A] shadow-md text-xs font-semibold text-[#3E4095] dark:text-[#CFA6F7] whitespace-nowrap transition-transform duration-150"
+                    style={{ transform: `translateY(${Math.min(28, Math.round(pullDistance * 0.35))}px)` }}
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`}
+                      style={
+                        isRefreshing ? undefined : { transform: `rotate(${Math.min(320, pullDistance * 4)}deg)` }
+                      }
+                    />
+                    <span>
+                      {isRefreshing
+                        ? 'Memuat ulang...'
+                        : pullDistance >= PULL_THRESHOLD
+                        ? 'Lepas untuk muat ulang'
+                        : 'Tarik untuk muat ulang'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {refreshToast && !isRefreshing && (
+                <div className="sticky top-16 lg:top-5 z-40 h-0 overflow-visible pointer-events-none flex justify-center items-start">
+                  <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#111322] dark:bg-white text-white dark:text-[#111322] shadow-md text-xs font-semibold whitespace-nowrap">
+                    <RefreshCw className="w-3 h-3 shrink-0" />
+                    Halaman diperbarui
+                  </div>
+                </div>
+              )}
+
               {activeTab === 'beranda' && (
                 <TimelineView
                   currentUser={profile}
@@ -1790,6 +1930,7 @@ export default function App() {
                   }}
                   onOpenProfile={handleOpenProfile}
                   heroBannerUrl={heroBannerUrl || undefined}
+                  heroBannerReady={heroBannerReady}
                   onUpdateHeroBanner={handleUpdateHeroBanner}
                   isDark={isDark}
                   onToggleTheme={toggleTheme}
@@ -1951,7 +2092,7 @@ export default function App() {
             onClick={() => setShowSettings(false)}
           >
             <div
-              className="w-full max-w-sm bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-5 space-y-4 shadow-xl"
+              className="w-full max-w-sm max-h-[90vh] overflow-y-auto bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-5 space-y-4 shadow-xl"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
@@ -2067,6 +2208,82 @@ export default function App() {
                     />
                   </span>
                 </button>
+
+                {/* Keamanan & Bantuan Akun */}
+                <div className="p-3.5 rounded-xl bg-[#FDF0F8]/70 dark:bg-[#C62C90]/10 border border-[#C62C90]/25 space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <ShieldAlert className="w-4 h-4 text-[#A8207A] dark:text-[#F095CE] shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-xs font-bold text-[#6E1750] dark:text-[#F7B6DF]">
+                        Keamanan &amp; Bantuan Akun
+                      </div>
+                      <p className="text-[11px] text-[#585E75] dark:text-[#C7CCE0] leading-relaxed">
+                        Merasa ada yang mengakses atau menyamar sebagai akun Anda? Lakukan langkah ini segera:
+                      </p>
+                      <ol className="list-decimal list-inside space-y-0.5 text-[11px] text-[#454B63] dark:text-[#AEB4CC] leading-relaxed">
+                        <li>Ganti kata sandi Akun Google Anda.</li>
+                        <li>Aktifkan Verifikasi 2 Langkah (2FA).</li>
+                        <li>Keluarkan perangkat asing dari sesi login.</li>
+                      </ol>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <a
+                      href="https://myaccount.google.com/security"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#151824] border border-[#C62C90]/25 text-[11px] font-semibold text-[#A8207A] dark:text-[#F095CE] hover:bg-[#FAFBFD] dark:hover:bg-[#1E2233]"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Keamanan Akun Google
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSecurityReportForm((v) => !v);
+                        setSecurityReportMsg(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#A8207A] dark:bg-[#C62C90] text-white text-[11px] font-semibold hover:opacity-95 cursor-pointer"
+                    >
+                      <Flag className="w-3 h-3" />
+                      {showSecurityReportForm ? 'Tutup Form' : 'Laporkan Penyalahgunaan Akun'}
+                    </button>
+                  </div>
+
+                  {securityReportMsg && (
+                    <p
+                      className={`text-[11px] font-medium leading-relaxed ${
+                        securityReportMsg.type === 'ok'
+                          ? 'text-[#1D7A58] dark:text-[#7CD7B3]'
+                          : 'text-[#C02652] dark:text-[#FF85A6]'
+                      }`}
+                    >
+                      {securityReportMsg.text}
+                    </p>
+                  )}
+
+                  {showSecurityReportForm && (
+                    <form onSubmit={handleSubmitSecurityReport} className="space-y-2 pt-1.5 border-t border-[#C62C90]/15">
+                      <textarea
+                        rows={3}
+                        required
+                        maxLength={500}
+                        value={securityReportReason}
+                        onChange={(e) => setSecurityReportReason(e.target.value)}
+                        placeholder="Jelaskan singkat kejadiannya (mis. ada unggahan/pesan yang bukan dari saya atau dugaan penyamaran akun)..."
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#C62C90]/35 resize-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={submittingSecurityReport}
+                        className="w-full py-2 px-3 rounded-xl bg-pdti-gradient text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                      >
+                        {submittingSecurityReport ? 'Mengirim laporan...' : `Kirim ke ${DEV_DISPLAY_NAME} / PDTI`}
+                      </button>
+                    </form>
+                  )}
+                </div>
               </div>
 
               <div className="pt-2 border-t border-[#EFF1F6] dark:border-[#212638] flex items-center justify-between gap-2">

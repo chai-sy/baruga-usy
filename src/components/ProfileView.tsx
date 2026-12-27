@@ -1,7 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  collection,
   deleteDoc,
   doc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -10,9 +14,11 @@ import {
 import {
   ArrowLeft,
   BadgeCheck,
+  Ban,
   Bookmark,
   Camera,
   Check,
+  Copy,
   Database,
   Download,
   Edit3,
@@ -37,6 +43,7 @@ import {
   DEV_DISPLAY_NAME,
   hasAdminAccess,
   HERO_CAMPUS_PHOTO,
+  makeInviteToken,
   makeNimRegistryKey,
   makeSafeId,
   NON_PRODI_OPTION,
@@ -52,7 +59,7 @@ import {
   sanitizeAvatarUrl,
   sanitizeBannerUrl,
 } from '../lib/imageUtils';
-import { CampusPage, PostItem, ReactionEmoji, ReportItem, UserProfile } from '../types';
+import { CampusPage, PostItem, ProfileInvite, ReactionEmoji, ReportItem, UserProfile } from '../types';
 import { PostCard } from './PostCard';
 import { PageAvatar } from './PageAvatar';
 import { UserAvatar } from './UserAvatar';
@@ -89,6 +96,7 @@ interface ProfileViewProps {
   onOpenPage: (pageId: string) => void;
   onOpenProfile: (uid: string, fallbackName?: string, openEdit?: boolean) => void;
   heroBannerUrl?: string;
+  heroBannerReady?: boolean;
   onUpdateHeroBanner?: (url: string) => Promise<void>;
   isDark: boolean;
   onToggleTheme: () => void;
@@ -129,6 +137,7 @@ export function ProfileView({
   onOpenPage,
   onOpenProfile,
   heroBannerUrl,
+  heroBannerReady = true,
   onUpdateHeroBanner,
   isDark,
   onToggleTheme,
@@ -392,6 +401,120 @@ export function ProfileView({
   const [bulkLectBusy, setBulkLectBusy] = useState(false);
   const [bulkLectMsg, setBulkLectMsg] = useState('');
   const [unclaimedQuery, setUnclaimedQuery] = useState('');
+
+  // Single-use invite links state (dev-01 only)
+  const [invites, setInvites] = useState<ProfileInvite[]>([]);
+  const [inviteBusyId, setInviteBusyId] = useState<string | null>(null);
+  const [inviteBanner, setInviteBanner] = useState<{ presetId: string; name: string; url: string; token: string } | null>(null);
+  const [inviteCopiedToken, setInviteCopiedToken] = useState<string | null>(null);
+  const [inviteMsg, setInviteMsg] = useState('');
+
+  React.useEffect(() => {
+    if (!isAdmin || !isSelf) return;
+    let active = true;
+    const loadInvites = async () => {
+      try {
+        const snap = await getDocs(query(collection(db, 'profile_invites'), limit(200)));
+        if (!active) return;
+        setInvites(snap.docs.map((d) => d.data() as ProfileInvite));
+      } catch {
+        // ignore quietly
+      }
+    };
+    loadInvites();
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, isSelf]);
+
+  const activeInviteByPreset = useMemo(() => {
+    const map = new Map<string, ProfileInvite>();
+    for (const inv of invites) {
+      if (inv.status === 'active') map.set(inv.presetId, inv);
+    }
+    return map;
+  }, [invites]);
+
+  const usedInviteByPreset = useMemo(() => {
+    const map = new Map<string, ProfileInvite>();
+    for (const inv of invites) {
+      if (inv.status === 'used') map.set(inv.presetId, inv);
+    }
+    return map;
+  }, [invites]);
+
+  const buildInviteUrl = (token: string) =>
+    `${window.location.origin}/?invite=${encodeURIComponent(token)}`;
+
+  const copyTextSafe = async (text: string, token: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setInviteCopiedToken(token);
+      setTimeout(() => setInviteCopiedToken((cur) => (cur === token ? null : cur)), 1800);
+    } catch {
+      setInviteMsg('Tautan siap disalin secara manual dari kotak di atas.');
+    }
+  };
+
+  const handleGenerateInvite = async (preset: UserProfile) => {
+    if (!isAdmin || preset.claimStatus !== 'unclaimed') return;
+    if (preset.role !== 'dosen' && preset.role !== 'staf') return;
+    setInviteBusyId(preset.uid);
+    setInviteMsg('');
+    try {
+      const existingActive = activeInviteByPreset.get(preset.uid);
+      if (existingActive) {
+        const url = buildInviteUrl(existingActive.token);
+        setInviteBanner({ presetId: preset.uid, name: preset.displayName, url, token: existingActive.token });
+        await copyTextSafe(url, existingActive.token);
+        setInviteMsg(`Tautan undangan aktif untuk ${preset.displayName} disalin.`);
+        return;
+      }
+
+      const token = makeInviteToken();
+      const data = {
+        token,
+        presetId: preset.uid,
+        targetName: preset.displayName.slice(0, 80),
+        targetRole: preset.role,
+        targetStudyProgram: (preset.studyProgram || '').slice(0, 100),
+        targetStaffUnit: (preset.staffUnit || '').slice(0, 80),
+        status: 'active' as const,
+        createdBy: currentUser.uid,
+        usedBy: '',
+        createdAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'profile_invites', token), data);
+      const localInvite: ProfileInvite = { ...data, createdAt: null };
+      setInvites((prev) => [localInvite, ...prev]);
+      const url = buildInviteUrl(token);
+      setInviteBanner({ presetId: preset.uid, name: preset.displayName, url, token });
+      await copyTextSafe(url, token);
+      setInviteMsg(`Link undangan sekali pakai untuk ${preset.displayName} berhasil dibuat & disalin.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'profile_invites');
+    } finally {
+      setInviteBusyId(null);
+    }
+  };
+
+  const handleRevokeInvite = async (inv: ProfileInvite) => {
+    if (!isAdmin) return;
+    setInviteBusyId(inv.presetId);
+    setInviteMsg('');
+    try {
+      await updateDoc(doc(db, 'profile_invites', inv.token), {
+        status: 'revoked',
+      });
+      setInvites((prev) => prev.map((x) => (x.token === inv.token ? { ...x, status: 'revoked' } : x)));
+      setInviteBanner((cur) => (cur && cur.token === inv.token ? null : cur));
+      setInviteMsg(`Tautan undangan untuk ${inv.targetName} telah dicabut.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `profile_invites/${inv.token}`);
+    } finally {
+      setInviteBusyId(null);
+    }
+  };
 
   const missingLecturerPresets = useMemo(() => {
     const existingUids = new Set(allUsers.map((u) => u.uid));
@@ -1767,11 +1890,15 @@ export function ProfileView({
               </div>
 
               <div className="rounded-xl overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] h-32 bg-[#0F121D]">
-                <img
-                  src={heroBannerUrl || HERO_CAMPUS_PHOTO}
-                  alt="Pratinjau banner Baruga USY"
-                  className="w-full h-full object-cover"
-                />
+                {!heroBannerReady ? (
+                  <div className="w-full h-full bg-[#1E2235] animate-pulse" aria-hidden="true" />
+                ) : (
+                  <img
+                    src={heroBannerUrl || HERO_CAMPUS_PHOTO}
+                    alt="Pratinjau banner Baruga USY"
+                    className="w-full h-full object-cover"
+                  />
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -2085,8 +2212,13 @@ export function ProfileView({
                   {unclaimedStaff.length > 0 && (
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2]">
-                          Menunggu Diklaim ({unclaimedStaff.length})
+                        <div>
+                          <div className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2]">
+                            Menunggu Diklaim ({unclaimedStaff.length})
+                          </div>
+                          <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                            Klik ikon tautan untuk membuat link undangan sekali pakai bagi pemilik profil.
+                          </div>
                         </div>
                         {unclaimedStaff.length > 5 && (
                           <input
@@ -2098,51 +2230,144 @@ export function ProfileView({
                           />
                         )}
                       </div>
+
+                      {inviteBanner && (
+                        <div className="p-3 rounded-xl border border-[#673A94]/30 bg-[#673A94]/8 dark:bg-[#673A94]/18 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#4B2770] dark:text-[#E2C2FF] truncate">
+                              Link Undangan: {inviteBanner.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setInviteBanner(null)}
+                              className="p-1 text-[#69708A] cursor-pointer shrink-0"
+                              aria-label="Tutup banner undangan"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              readOnly
+                              value={inviteBanner.url}
+                              onFocus={(e) => e.currentTarget.select()}
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => copyTextSafe(inviteBanner.url, inviteBanner.token)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#3E4095] dark:bg-[#673A94] text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                            >
+                              {inviteCopiedToken === inviteBanner.token ? (
+                                <>
+                                  <Check className="w-3 h-3" />
+                                  Disalin
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Salin
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-[#585E75] dark:text-[#A4AAC2]">
+                            Berlaku sekali pakai untuk satu akun Google. Kirim langsung ke pemilik profil yang bersangkutan.
+                          </p>
+                        </div>
+                      )}
+
+                      {inviteMsg && (
+                        <div className="text-xs font-medium text-[#3E4095] dark:text-[#A8ADF7]">
+                          {inviteMsg}
+                        </div>
+                      )}
+
                       <div className="space-y-1.5 max-h-80 overflow-y-auto pr-1 custom-scrollbar">
                         {filteredUnclaimedStaff.length === 0 ? (
                           <div className="text-xs text-[#69708A] py-3 text-center">
                             Tidak ada profil yang cocok.
                           </div>
                         ) : (
-                          filteredUnclaimedStaff.map((u) => (
-                            <div
-                              key={u.uid}
-                              className="p-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] flex items-center justify-between gap-2"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onOpenProfile(u.uid, u.displayName)}
-                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                          filteredUnclaimedStaff.map((u) => {
+                            const activeInv = activeInviteByPreset.get(u.uid);
+                            const usedInv = usedInviteByPreset.get(u.uid);
+                            const isBusyInv = inviteBusyId === u.uid;
+                            return (
+                              <div
+                                key={u.uid}
+                                className="p-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] flex items-center justify-between gap-2"
                               >
-                                <UserAvatar name={u.displayName} role={u.role} photoUrl={u.photoUrl} className="w-8 h-8" />
-                                <div className="min-w-0">
-                                  <div className="text-xs font-bold truncate">{u.displayName}</div>
-                                  <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
-                                    {roleLabel(u.role)} &middot; <span className="font-mono">{u.nimNidn}</span>
-                                    {u.studyProgram ? ` · ${u.studyProgram}` : ''}
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProfile(u.uid, u.displayName)}
+                                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                                >
+                                  <UserAvatar name={u.displayName} role={u.role} photoUrl={u.photoUrl} className="w-8 h-8" />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold truncate">{u.displayName}</div>
+                                    <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                                      {roleLabel(u.role)} &middot; <span className="font-mono">{u.nimNidn}</span>
+                                      {u.studyProgram ? ` · ${u.studyProgram}` : ''}
+                                      {activeInv ? ' · Link aktif' : usedInv ? ' · Link terpakai' : ''}
+                                    </div>
                                   </div>
+                                </button>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={isBusyInv}
+                                    onClick={() => handleGenerateInvite(u)}
+                                    title={activeInv ? 'Salin link undangan aktif' : 'Buat link undangan sekali pakai'}
+                                    aria-label={`Buat link undangan untuk ${u.displayName}`}
+                                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                                      activeInv
+                                        ? 'bg-[#673A94]/15 text-[#673A94] dark:text-[#CFA6F7]'
+                                        : 'bg-white dark:bg-[#151824] border border-[#DCE0EC] dark:border-[#2C3247] text-[#3E4095] dark:text-[#C7CCFF] hover:border-[#673A94]/50'
+                                    }`}
+                                  >
+                                    {inviteCopiedToken && activeInv?.token === inviteCopiedToken ? (
+                                      <Check className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Link2 className="w-3.5 h-3.5" />
+                                    )}
+                                    <span className="hidden sm:inline">
+                                      {activeInv ? 'Salin' : 'Undang'}
+                                    </span>
+                                  </button>
+                                  {activeInv && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusyInv}
+                                      onClick={() => handleRevokeInvite(activeInv)}
+                                      title="Cabut link undangan"
+                                      aria-label={`Cabut link undangan ${u.displayName}`}
+                                      className="p-1.5 text-[#69708A] hover:text-[#C62C90] rounded-lg cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Ban className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenProfile(u.uid, u.displayName, true)}
+                                    title="Edit profil"
+                                    className="p-1.5 text-[#3E4095] dark:text-[#C7CCFF] hover:bg-[#3E4095]/10 rounded-lg cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteUnclaimed(u.uid)}
+                                    title="Hapus profil"
+                                    className="p-1.5 text-[#69708A] hover:text-[#C62C90] rounded-lg cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
                                 </div>
-                              </button>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenProfile(u.uid, u.displayName, true)}
-                                  title="Edit profil"
-                                  className="p-1.5 text-[#3E4095] dark:text-[#C7CCFF] hover:bg-[#3E4095]/10 rounded-lg cursor-pointer"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteUnclaimed(u.uid)}
-                                  title="Hapus profil"
-                                  className="p-1.5 text-[#69708A] hover:text-[#C62C90] rounded-lg cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
                               </div>
-                            </div>
-                          ))
+                            );
+                          })
                         )}
                       </div>
                     </div>
@@ -2419,7 +2644,8 @@ export function ProfileView({
                       className="p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] space-y-2"
                     >
                       <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
-                        Pelapor: <strong>{rep.reporterName}</strong> &middot; Jenis: {rep.targetType}
+                        Pelapor: <strong>{rep.reporterName}</strong> &middot; Jenis:{' '}
+                        {rep.targetType === 'user' ? 'Penyalahgunaan Akun' : rep.targetType}
                       </div>
                       <div className="text-sm font-medium">Alasan: {rep.reason}</div>
                       <div className="text-xs text-[#69708A] dark:text-[#8F96B2] italic">
@@ -2435,6 +2661,25 @@ export function ProfileView({
                             <Trash2 className="w-3.5 h-3.5" />
                             Hapus Kiriman
                           </button>
+                        )}
+                        {rep.targetType === 'user' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onOpenProfile(rep.targetId, rep.targetPreview)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              Buka Profil
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleResolveReport(rep, 'resolved', false)}
+                              className="px-3 py-1.5 rounded-lg bg-[#1D7A58] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Tandai Selesai
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
