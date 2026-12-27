@@ -61,13 +61,13 @@ export function UserAvatar({
 
   return (
     <span
-      className="relative inline-flex items-center justify-center shrink-0 rounded-full p-[2.5px]"
+      className="relative inline-flex items-center justify-center shrink-0 rounded-full p-[3px] bg-pdti-gradient overflow-visible"
       title="Aktif sekarang"
       aria-label="Aktif sekarang"
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-0.5 rounded-full pdti-online-glow"
+        className="pointer-events-none absolute -inset-[2px] rounded-full pdti-online-glow"
       />
       <span
         aria-hidden="true"
@@ -79,3 +79,4 @@ export function UserAvatar({
     </span>
   );
 }
+

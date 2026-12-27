@@ -65,6 +65,14 @@ service cloud.firestore {
       );
     }
 
+    function isValidBannerUrl(url) {
+      return url is string && url.size() <= 150000 && (
+        url == '' ||
+        (url.size() <= 500 && (url.matches('^https://.*') || url.matches('^http://.*'))) ||
+        url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
     // ---------------------------------------------------------
     // Entity Validation Blueprints
     // ---------------------------------------------------------
@@ -75,7 +83,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'uid', 'displayName', 'role', 'faculty', 'studyProgram', 'staffUnit', 'isAdmin',
-        'nimNidn', 'batchYear', 'bio', 'photoUrl', 'verificationStatus',
+        'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl', 'verificationStatus',
         'claimStatus', 'claimedProfileId', 'claimedBy',
         'rejectionReason', 'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt'
       ]) &&
@@ -88,8 +96,10 @@ service cloud.firestore {
       (!('isAdmin' in data) || data.isAdmin is bool) &&
       data.nimNidn is string && data.nimNidn.size() >= 3 && data.nimNidn.size() <= 32 &&
       data.batchYear is string && data.batchYear.size() <= 10 &&
+      (!('classGroup' in data) || (data.classGroup is string && data.classGroup.size() <= 20)) &&
       data.bio is string && data.bio.size() <= 280 &&
       (!('photoUrl' in data) || isValidOptionalPhotoUrl(data.photoUrl)) &&
+      (!('bannerUrl' in data) || isValidBannerUrl(data.bannerUrl)) &&
       data.verificationStatus in ['pending', 'verified', 'rejected'] &&
       (!('claimStatus' in data) || data.claimStatus in ['unclaimed', 'claimed']) &&
       (!('claimedProfileId' in data) || (data.claimedProfileId is string && data.claimedProfileId.size() <= 128 && (data.claimedProfileId == '' || isValidId(data.claimedProfileId)))) &&
@@ -109,6 +119,14 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['heroImageUrl', 'updatedAt']) &&
+      data.keys().hasOnly(['heroImageUrl', 'updatedBy', 'updatedAt']) &&
+      isValidBannerUrl(data.heroImageUrl) &&
+      (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128)) &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidAcademicData(data) {
       return data.keys().hasAll(['uid', 'timetable', 'gpaCourses', 'updatedAt']) &&
       data.keys().hasOnly(['uid', 'timetable', 'gpaCourses', 'updatedAt']) &&
@@ -117,6 +135,33 @@ service cloud.firestore {
       (data.timetable.size() == 0 || data.timetable[0] is map) &&
       data.gpaCourses is list && data.gpaCourses.size() <= 60 &&
       (data.gpaCourses.size() == 0 || data.gpaCourses[0] is map) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll([
+        'courseName', 'lecturerId', 'lecturerName', 'studyProgram', 'batchYear',
+        'classGroup', 'room', 'day', 'startTime', 'endTime', 'credits', 'color',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'courseName', 'lecturerId', 'lecturerName', 'studyProgram', 'batchYear',
+        'classGroup', 'room', 'day', 'startTime', 'endTime', 'credits', 'color',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 80 &&
+      isValidId(data.lecturerId) &&
+      data.lecturerName is string && data.lecturerName.size() >= 2 && data.lecturerName.size() <= 80 &&
+      data.studyProgram is string && data.studyProgram.size() >= 2 && data.studyProgram.size() <= 100 &&
+      data.batchYear is string && data.batchYear.size() >= 4 && data.batchYear.size() <= 10 &&
+      data.classGroup is string && data.classGroup.size() >= 1 && data.classGroup.size() <= 20 &&
+      data.room is string && data.room.size() <= 40 &&
+      data.day in ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'] &&
+      data.startTime is string && data.startTime.size() <= 10 &&
+      data.endTime is string && data.endTime.size() <= 10 &&
+      data.credits is int && data.credits >= 1 && data.credits <= 8 &&
+      data.color in ['indigo', 'violet', 'magenta', 'emerald', 'amber', 'sky'] &&
+      data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
 
@@ -134,8 +179,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'name', 'handle', 'category', 'description', 'creatorId', 'creatorName',
-        'status', 'isOfficial', 'followerCount', 'postCount', 'accent', 'managerIds',
-        'rejectionReason', 'createdAt', 'updatedAt'
+        'status', 'isOfficial', 'followerCount', 'postCount', 'accent', 'photoUrl', 'bannerUrl',
+        'managersOnly', 'managerIds', 'rejectionReason', 'createdAt', 'updatedAt'
       ]) &&
       data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
       data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 40 && data.handle.matches('^[a-z0-9_\\-]+$') &&
@@ -148,6 +193,9 @@ service cloud.firestore {
       data.followerCount is int && data.followerCount >= 0 &&
       data.postCount is int && data.postCount >= 0 &&
       data.accent in ['indigo', 'violet', 'magenta', 'emerald', 'amber', 'sky'] &&
+      (!('photoUrl' in data) || isValidOptionalPhotoUrl(data.photoUrl)) &&
+      (!('bannerUrl' in data) || isValidBannerUrl(data.bannerUrl)) &&
+      (!('managersOnly' in data) || data.managersOnly is bool) &&
       (!('managerIds' in data) || (data.managerIds is list && data.managerIds.size() <= 20 && (data.managerIds.size() == 0 || data.managerIds[0] is string))) &&
       (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 240)) &&
       data.createdAt is timestamp &&
@@ -164,7 +212,8 @@ service cloud.firestore {
         'authorId', 'authorName', 'authorRole', 'authorFaculty', 'authorStudyProgram',
         'postedAs', 'postedAsLabel',
         'category', 'content', 'linkUrl', 'linkTitle', 'pageId', 'pageName',
-        'isPinned', 'likeCount', 'commentCount', 'status', 'createdAt', 'updatedAt'
+        'isPinned', 'likeCount', 'reactionCounts', 'commentCount', 'status', 'expiresAt',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.authorId) &&
       data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
@@ -182,8 +231,10 @@ service cloud.firestore {
       data.pageName is string && data.pageName.size() <= 80 &&
       data.isPinned is bool &&
       data.likeCount is int && data.likeCount >= 0 &&
+      (!('reactionCounts' in data) || (data.reactionCounts is map && data.reactionCounts.size() <= 6)) &&
       data.commentCount is int && data.commentCount >= 0 &&
       data.status in ['active', 'hidden'] &&
+      (!('expiresAt' in data) || data.expiresAt is timestamp) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -245,6 +296,28 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'recipientId', 'senderId', 'senderName', 'senderRole',
+        'type', 'title', 'body', 'targetType', 'targetId', 'read', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'recipientId', 'senderId', 'senderName', 'senderRole',
+        'type', 'title', 'body', 'targetType', 'targetId', 'read', 'createdAt'
+      ]) &&
+      isValidId(data.recipientId) &&
+      isValidId(data.senderId) &&
+      data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+      data.senderRole in ['mahasiswa', 'dosen', 'staf', 'admin'] &&
+      data.type in ['mention', 'reaction', 'comment', 'page_broadcast', 'campus_broadcast', 'class_schedule', 'system'] &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.body is string && data.body.size() <= 240 &&
+      data.targetType in ['post', 'chat', 'page', 'academic', 'profile', ''] &&
+      data.targetId is string && data.targetId.size() <= 128 &&
+      data.read is bool &&
+      data.createdAt is timestamp;
+    }
+
     function isValidReport(data) {
       return data.keys().hasAll([
         'reporterId', 'reporterName', 'targetType', 'targetId', 'postId',
@@ -273,6 +346,35 @@ service cloud.firestore {
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global App Settings (public read for banner, dev-01 write)
+    // ---------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidId(settingId) &&
+        isValidAppSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Student NIM Uniqueness Registry (anti-impostor lock)
+    // ---------------------------------------------------------
+    match /nim_registry/{nimKey} {
+      allow get: if isValidId(nimKey) && isVerifiedEmail();
+      allow list: if isAdmin();
+      allow create: if isVerifiedEmail() &&
+        isValidId(nimKey) &&
+        incoming().keys().hasAll(['uid', 'createdAt']) &&
+        incoming().keys().hasOnly(['uid', 'createdAt']) &&
+        (incoming().uid == request.auth.uid || isAdmin()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(nimKey) && isAdmin();
     }
 
     // ---------------------------------------------------------
@@ -318,22 +420,23 @@ service cloud.firestore {
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'verificationStatus', 'role', 'displayName', 'studyProgram', 'staffUnit',
-            'isAdmin', 'nimNidn', 'batchYear', 'bio', 'photoUrl', 'claimStatus', 'claimedBy',
+            'isAdmin', 'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl', 'claimStatus', 'claimedBy',
             'claimedProfileId', 'rejectionReason', 'verifiedBy', 'verifiedAt', 'updatedAt'
           ])) ||
+          // Non-admin users can only update their photo, banner, bio, and optional student classGroup (name/role/NUPTK/NIM are strictly locked!)
           (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'faculty', 'studyProgram', 'nimNidn', 'batchYear', 'bio', 'photoUrl', 'updatedAt'
+            'bio', 'photoUrl', 'bannerUrl', 'classGroup', 'updatedAt'
           ])) ||
           (isOwner(uid) && existing().verificationStatus == 'rejected' && incoming().verificationStatus == 'pending' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'faculty', 'studyProgram', 'nimNidn', 'batchYear', 'bio', 'photoUrl',
+              'displayName', 'faculty', 'studyProgram', 'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl',
               'claimedProfileId', 'verificationStatus', 'rejectionReason', 'updatedAt'
             ]))
         );
 
       allow delete: if isValidId(uid) && isAdmin();
 
-      // Owner-only Everytime-style academic schedule & GPA data
+      // Owner-only academic schedule & GPA data
       match /academic/{docId} {
         allow get: if isValidId(uid) && isValidId(docId) && isOwner(uid);
         allow list: if false;
@@ -343,7 +446,7 @@ service cloud.firestore {
           isValidAcademicData(incoming()) &&
           incoming().uid == request.auth.uid &&
           incoming().updatedAt == request.time;
-        allow delete: if isValidId(uid) && isOwner(uid);
+        allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
       }
 
       // Owner-only bookmarked posts
@@ -357,8 +460,33 @@ service cloud.firestore {
           incoming().postId == postId &&
           incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isValidId(uid) && isValidId(postId) && isOwner(uid);
+        allow delete: if isValidId(uid) && isValidId(postId) && (isOwner(uid) || isAdmin());
       }
+    }
+
+    // ---------------------------------------------------------
+    // Shared Lecturer Course Schedules (synced to students)
+    // ---------------------------------------------------------
+    match /courses/{courseId} {
+      allow get, list: if isVerifiedCivitas();
+      allow create: if isVerifiedCivitas() &&
+        isValidId(courseId) &&
+        isValidCourse(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'dosen' &&
+          incoming().lecturerId == request.auth.uid
+        ));
+      allow update: if isVerifiedCivitas() &&
+        isValidId(courseId) &&
+        isValidCourse(incoming()) &&
+        incoming().lecturerId == existing().lecturerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().lecturerId == request.auth.uid);
+      allow delete: if isValidId(courseId) && isVerifiedCivitas() &&
+        (isAdmin() || existing().lecturerId == request.auth.uid);
     }
 
     // ---------------------------------------------------------
@@ -378,7 +506,7 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // Campus Pages (civitas propose -> admin approves)
+    // Campus Pages (civitas propose -> admin approves; dev-01 deletes)
     // ---------------------------------------------------------
     match /pages/{pageId} {
       allow get: if isValidId(pageId) && (
@@ -413,11 +541,11 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'description', 'category', 'accent', 'status', 'isOfficial', 'managerIds', 'rejectionReason', 'updatedAt'
+            'name', 'description', 'category', 'accent', 'photoUrl', 'bannerUrl', 'managersOnly', 'status', 'isOfficial', 'managerIds', 'rejectionReason', 'updatedAt'
           ])) ||
           ((existing().creatorId == request.auth.uid || ('managerIds' in existing() && request.auth.uid in existing().managerIds)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'accent', 'updatedAt'
+              'name', 'description', 'accent', 'photoUrl', 'bannerUrl', 'managersOnly', 'updatedAt'
             ])) ||
           (existing().status == 'approved' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) &&
@@ -436,7 +564,13 @@ service cloud.firestore {
 
       match /followers/{uid} {
         allow get: if isValidId(pageId) && isValidId(uid) && isVerifiedCivitas();
-        allow list: if isVerifiedCivitas() && existing().uid == request.auth.uid;
+        allow list: if isVerifiedCivitas() && (
+          existing().uid == request.auth.uid ||
+          isAdmin() ||
+          get(/databases/$(database)/documents/pages/$(pageId)).data.creatorId == request.auth.uid ||
+          ('managerIds' in get(/databases/$(database)/documents/pages/$(pageId)).data &&
+            request.auth.uid in get(/databases/$(database)/documents/pages/$(pageId)).data.managerIds)
+        );
         allow create: if isVerifiedCivitas() &&
           isValidId(pageId) && isValidId(uid) &&
           isOwner(uid) &&
@@ -446,7 +580,7 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           get(/databases/$(database)/documents/pages/$(pageId)).data.status == 'approved';
         allow update: if false;
-        allow delete: if isValidId(pageId) && isValidId(uid) && isOwner(uid);
+        allow delete: if isValidId(pageId) && isValidId(uid) && (isOwner(uid) || isAdmin());
       }
     }
 
@@ -476,7 +610,16 @@ service cloud.firestore {
                 'managerIds' in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data &&
                 request.auth.uid in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.managerIds)
             ))) &&
-            (incoming().pageId == '' || get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.status == 'approved')) ||
+            (incoming().pageId == '' || (
+              get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.status == 'approved' && (
+                isAdmin() ||
+                !('managersOnly' in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data) ||
+                get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.managersOnly == false ||
+                get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.creatorId == request.auth.uid ||
+                ('managerIds' in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data &&
+                  request.auth.uid in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.managerIds)
+              )
+            ))) ||
           (isAdmin() && postId.matches('^demo_.*') && incoming().authorId.matches('^demo_.*') &&
             incoming().likeCount <= 50 && incoming().commentCount <= 10)
         );
@@ -504,6 +647,8 @@ service cloud.firestore {
             existing().likeCount - incoming().likeCount == 1 &&
             !existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid))) ||
           (existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactionCounts', 'likeCount', 'updatedAt'])) ||
+          (existing().status == 'active' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
             (incoming().commentCount - existing().commentCount == 1 || existing().commentCount - incoming().commentCount == 1))
         );
@@ -523,6 +668,20 @@ service cloud.firestore {
           get(/databases/$(database)/documents/posts/$(postId)).data.status == 'active';
         allow update: if false;
         allow delete: if isValidId(postId) && isValidId(uid) && isOwner(uid);
+      }
+
+      match /reactions/{uid} {
+        allow get, list: if isValidId(postId) && isVerifiedCivitas();
+        allow create, update: if isVerifiedCivitas() &&
+          isValidId(postId) && isValidId(uid) &&
+          isOwner(uid) &&
+          incoming().keys().hasAll(['uid', 'emoji', 'createdAt']) &&
+          incoming().keys().hasOnly(['uid', 'emoji', 'createdAt']) &&
+          incoming().uid == request.auth.uid &&
+          incoming().emoji in ['👍', '❤️', '😂', '😮', '🙏', '🎉'] &&
+          incoming().createdAt == request.time &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.status == 'active';
+        allow delete: if isValidId(postId) && isValidId(uid) && (isOwner(uid) || isAdmin());
       }
 
       match /comments/{commentId} {
@@ -609,6 +768,29 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
+    // In-App Notifications (recipient-only reads, verified senders)
+    // ---------------------------------------------------------
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isVerifiedCivitas() && existing().recipientId == request.auth.uid;
+      allow list: if isVerifiedCivitas() && existing().recipientId == request.auth.uid;
+      allow create: if isVerifiedCivitas() &&
+        isValidId(notifId) &&
+        isValidNotification(incoming()) &&
+        incoming().senderId == request.auth.uid &&
+        incoming().read == false &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedCivitas() &&
+        isValidId(notifId) &&
+        existing().recipientId == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']) &&
+        incoming().read is bool;
+      allow delete: if isValidId(notifId) && (
+        isAdmin() ||
+        (isVerifiedCivitas() && existing().recipientId == request.auth.uid)
+      );
+    }
+
+    // ---------------------------------------------------------
     // Content Moderation Reports
     // ---------------------------------------------------------
     match /reports/{reportId} {
@@ -653,7 +835,7 @@ service cloud.firestore {
         incoming().isOnline is bool &&
         incoming().lastSeenAt == request.time;
 
-      allow delete: if isValidId(uid) && isOwner(uid);
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
     }
   }
 }

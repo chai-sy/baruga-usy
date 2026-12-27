@@ -1,20 +1,33 @@
 import React, { useMemo, useState } from 'react';
 import {
   doc,
-  increment,
   serverTimestamp,
-  writeBatch,
+  setDoc,
+  Timestamp,
 } from 'firebase/firestore';
 import { Link2, PenLine, Search, Send, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   hasAdminAccess,
+  isExecutiveLeader,
+  isPostExpired,
   makeSafeId,
   POST_CATEGORIES,
+  POST_LIFETIME_DAYS,
+  POST_LIFETIME_MS,
   sanitizeUrl,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { CampusPage, PostCategory, PostItem, UserPresence, UserProfile } from '../types';
+import { resolveAndSendMentionNotifications } from '../lib/notifications';
+import {
+  CampusPage,
+  PostCategory,
+  PostItem,
+  ReactionEmoji,
+  UserPresence,
+  UserProfile,
+} from '../types';
+import { MentionPopover } from './MentionTools';
 import { PostCard } from './PostCard';
 import { SelectDropdown } from './ui/SelectDropdown';
 
@@ -30,8 +43,10 @@ interface TimelineViewProps {
   onPostDeleted: (postId: string) => void;
   onPostUpdated: (postId: string, patch: Partial<PostItem>) => void;
   likedPostIds: Set<string>;
+  userReactions?: Record<string, ReactionEmoji>;
   bookmarkedPostIds: Set<string>;
   onToggleLike: (post: PostItem) => Promise<void>;
+  onReact?: (post: PostItem, emoji: ReactionEmoji) => Promise<void>;
   onToggleBookmark: (post: PostItem) => Promise<void>;
   pages: CampusPage[];
   followedPageIds: Set<string>;
@@ -52,8 +67,10 @@ export function TimelineView({
   onPostDeleted,
   onPostUpdated,
   likedPostIds,
+  userReactions,
   bookmarkedPostIds,
   onToggleLike,
+  onReact,
   onToggleBookmark,
   pages,
   followedPageIds,
@@ -75,7 +92,6 @@ export function TimelineView({
 
   const [content, setContent] = useState('');
   const [category, setCategory] = useState<PostCategory>('Umum');
-  const [selectedPageId, setSelectedPageId] = useState('');
   const [postedAs, setPostedAs] = useState<'personal' | 'unit'>('personal');
   const [linkUrl, setLinkUrl] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
@@ -88,11 +104,10 @@ export function TimelineView({
     ? POST_CATEGORIES
     : POST_CATEGORIES.filter((c) => c !== 'Pengumuman');
 
-  const approvedPages = useMemo(() => pages.filter((p) => p.status === 'approved'), [pages]);
-
   const filteredPosts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return posts
+      .filter((p) => !isPostExpired(p))
       .filter((p) => {
         if (filter === 'Diikuti') {
           if (!p.pageId || !followedPageIds.has(p.pageId)) return false;
@@ -122,12 +137,11 @@ export function TimelineView({
       return;
     }
     const cleanLinkTitle = linkTitle.trim().slice(0, VALIDATION_LIMITS.linkTitleMax);
-    const chosenPage = approvedPages.find((p) => p.id === selectedPageId);
 
     setPosting(true);
     try {
       const postId = makeSafeId('p');
-      const batch = writeBatch(db);
+      const expiresAt = Timestamp.fromMillis(Date.now() + POST_LIFETIME_MS);
       const newPostData = {
         authorId: currentUser.uid,
         authorName: currentUser.displayName,
@@ -140,23 +154,18 @@ export function TimelineView({
         content: cleanContent,
         linkUrl: cleanLink,
         linkTitle: cleanLinkTitle,
-        pageId: chosenPage?.id || '',
-        pageName: chosenPage?.name || '',
+        pageId: '',
+        pageName: '',
         isPinned: isAdmin ? isPinned : false,
         likeCount: 0,
+        reactionCounts: {},
         commentCount: 0,
         status: 'active' as const,
+        expiresAt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      batch.set(doc(db, 'posts', postId), newPostData);
-      if (chosenPage) {
-        batch.update(doc(db, 'pages', chosenPage.id), {
-          postCount: increment(1),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
+      await setDoc(doc(db, 'posts', postId), newPostData);
 
       onPostCreated({
         id: postId,
@@ -164,10 +173,20 @@ export function TimelineView({
         createdAt: null,
         updatedAt: null,
       });
+
+      resolveAndSendMentionNotifications({
+        text: cleanContent,
+        sender: currentUser,
+        allUsers,
+        targetType: 'post',
+        targetId: postId,
+        contextTitle: 'di linimasa',
+        page: null,
+        canBroadcastPage: false,
+      }).catch(() => {});
       setContent('');
       setLinkUrl('');
       setLinkTitle('');
-      setSelectedPageId('');
       setPostedAs('personal');
       setIsPinned(false);
       setShowLinkInputs(false);
@@ -248,32 +267,37 @@ export function TimelineView({
             </div>
           )}
 
-          <textarea
-            rows={4}
-            required
-            maxLength={VALIDATION_LIMITS.postContentMax}
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            placeholder="Bagikan info kuliah, pertanyaan tugas, kegiatan kampus, atau diskusi..."
-            className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40 resize-none"
-          />
+          <div className="relative">
+            <textarea
+              rows={4}
+              required
+              maxLength={VALIDATION_LIMITS.postContentMax}
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder={
+                isExecutiveLeader(currentUser)
+                  ? 'Bagikan info resmi (ketik @usy, @sejawat, atau @nama)...'
+                  : 'Bagikan info kuliah, pertanyaan tugas, atau ketik @ untuk tag...'
+              }
+              className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40 resize-none"
+            />
+            <MentionPopover
+              text={content}
+              currentUser={currentUser}
+              users={allUsers}
+              onSelect={setContent}
+            />
+          </div>
+          <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+            Kiriman tersimpan selama {POST_LIFETIME_DAYS} hari. Untuk memposting di Laman tertentu, silakan buka Laman tersebut.
+          </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="max-w-xs">
             <SelectDropdown
               value={category}
               onChange={(v) => setCategory(v as PostCategory)}
               ariaLabel="Kategori kiriman"
               options={availableCategories.map((c) => ({ value: c, label: `Kategori: ${c}` }))}
-            />
-
-            <SelectDropdown
-              value={selectedPageId}
-              onChange={setSelectedPageId}
-              ariaLabel="Tujuan Laman"
-              options={[
-                { value: '', label: 'Posting di: Linimasa Umum' },
-                ...approvedPages.map((pg) => ({ value: pg.id, label: `Laman: ${pg.name}` })),
-              ]}
             />
           </div>
 
@@ -347,7 +371,7 @@ export function TimelineView({
           />
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible pb-1">
+        <div className="flex flex-wrap items-center gap-1.5 pb-1">
           {(['Semua', 'Diikuti', ...POST_CATEGORIES] as const).map((item) => (
             <button
               key={item}
@@ -400,10 +424,13 @@ export function TimelineView({
               post={post}
               currentUser={currentUser}
               allUsers={allUsers}
+              pages={pages}
               presenceMap={presenceMap}
               isLiked={likedPostIds.has(post.id)}
+              userReaction={userReactions?.[post.id] || null}
               isBookmarked={bookmarkedPostIds.has(post.id)}
               onToggleLike={onToggleLike}
+              onReact={onReact}
               onToggleBookmark={onToggleBookmark}
               onDeleted={onPostDeleted}
               onUpdated={onPostUpdated}

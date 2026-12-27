@@ -1,11 +1,60 @@
-import { PageAccent, PageCategory, PostCategory, TimetableEntry } from '../types';
+import { PageAccent, PageCategory, PostCategory, PostItem, ReactionEmoji, TimetableEntry } from '../types';
 
 export const ADMIN_EMAIL = 'suspended.future@gmail.com';
+export const DEV_DISPLAY_NAME = 'dev-01';
+export const DEV_DEFAULT_ID = 'DEV-01';
 
 export const LOGO_BARUGA = '/assets/aistudio/Baruga-logo_90fad58b.png';
 export const LOGO_USY = '/assets/aistudio/USY__Logo_Circle__fbeb37d2.png';
 export const LOGO_PDTI = '/assets/aistudio/PDTI__Object_Only_Logo__063f721c.png';
 export const HERO_CAMPUS_PHOTO = '/src/assets/images/campus_hero_courtyard_1798216314413.jpg';
+
+export const POST_LIFETIME_DAYS = 500;
+export const POST_LIFETIME_MS = POST_LIFETIME_DAYS * 24 * 60 * 60 * 1000;
+
+export const REACTION_EMOJIS: ReactionEmoji[] = ['👍', '❤️', '😂', '😮', '🙏', '🎉'];
+
+export const CLASS_GROUPS = ['A', 'B', 'C', 'D', 'E', 'Reguler'] as const;
+
+export function makeNimRegistryKey(nim: string): string {
+  const clean = nim.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  return clean ? `nim_${clean}` : '';
+}
+
+export function isPostExpired(post: Pick<PostItem, 'createdAt' | 'expiresAt'>, nowMs: number = Date.now()): boolean {
+  if (post.expiresAt && typeof post.expiresAt.toMillis === 'function') {
+    return post.expiresAt.toMillis() < nowMs;
+  }
+  if (post.createdAt && typeof post.createdAt.toMillis === 'function') {
+    return nowMs - post.createdAt.toMillis() > POST_LIFETIME_MS;
+  }
+  return false;
+}
+
+export function isExecutiveLeader(profile?: { role?: string; isAdmin?: boolean; staffUnit?: string } | null): boolean {
+  if (!profile) return false;
+  if (hasAdminAccess(profile)) return true;
+  const unit = (profile.staffUnit || '').toLowerCase();
+  return /\b(rektor|wakil rektor|warek)\b/.test(unit);
+}
+
+export function getShortProdiName(studyProgram: string): string {
+  return studyProgram.replace(/\s*\((DIII|D3|S1|S2|S3|D4)\)\s*$/i, '').trim() || studyProgram;
+}
+
+export function formatClassLabel(studyProgram: string, classGroup: string): string {
+  const short = getShortProdiName(studyProgram);
+  if (!classGroup || classGroup === 'Semua') return `${short} (Semua Kelas)`;
+  return `${short} ${classGroup}`;
+}
+
+export function getSafeHostname(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
 
 export const VALIDATION_LIMITS = {
   displayNameMax: 80,
@@ -176,10 +225,38 @@ export function sanitizeUrl(url: string): string {
 }
 
 export function roleLabel(role: string): string {
-  if (role === 'admin') return 'Admin Pangkalan Data';
+  if (role === 'admin') return DEV_DISPLAY_NAME;
   if (role === 'dosen') return 'Dosen';
   if (role === 'staf') return 'Staf / Tendik';
   return 'Mahasiswa';
+}
+
+export function timelineIdentity(params: {
+  role: string;
+  studyProgram?: string;
+  faculty?: string;
+  staffUnit?: string;
+}): { primary: string; secondary: string } {
+  const { role, studyProgram = '', faculty = '', staffUnit = '' } = params;
+  const cleanProdi =
+    studyProgram && studyProgram !== NON_PRODI_OPTION ? studyProgram.trim() : '';
+  const cleanFaculty = faculty?.trim() || '';
+  const cleanUnit = staffUnit?.trim() || '';
+
+  if (role === 'dosen') {
+    return { primary: 'Dosen', secondary: cleanProdi || cleanFaculty };
+  }
+  if (role === 'mahasiswa') {
+    return { primary: 'Mahasiswa', secondary: cleanProdi || cleanFaculty };
+  }
+  if (role === 'staf') {
+    if (cleanUnit) {
+      const label = /^staf\b/i.test(cleanUnit) ? cleanUnit : `Staf ${cleanUnit}`;
+      return { primary: label, secondary: '' };
+    }
+    return { primary: 'Staf / Tendik', secondary: cleanProdi };
+  }
+  return { primary: DEV_DISPLAY_NAME, secondary: '' };
 }
 
 export function hasAdminAccess(profile?: { role?: string; isAdmin?: boolean } | null): boolean {
@@ -194,52 +271,150 @@ export interface DefaultPagePreset {
   description: string;
   accent: PageAccent;
   isOfficial: boolean;
+  managersOnly?: boolean;
 }
 
 export const DEFAULT_OFFICIAL_PAGES: DefaultPagePreset[] = [
   {
     id: 'preset_rektorat_usy',
-    name: 'Rektorat USY',
+    name: 'Rektorat',
     handle: 'rektorat_usy',
     category: 'Info Kampus',
     description: 'Laman resmi pimpinan Universitas Syekh Yusuf Al Makassari Gowa untuk edaran, kebijakan, dan informasi strategis kampus.',
     accent: 'indigo',
     isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_lpm_usy',
+    name: 'Lembaga Penjaminan Mutu',
+    handle: 'lpm_usy',
+    category: 'Lembaga',
+    description: 'Laman resmi Lembaga Penjaminan Mutu (LPM) USY untuk standar mutu, akreditasi, audit internal, dan dokumen penjaminan mutu.',
+    accent: 'indigo',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_lppm_usy',
+    name: 'Lembaga Penelitian dan Pengabdian Masyarakat',
+    handle: 'lppm_usy',
+    category: 'Lembaga',
+    description: 'Laman resmi LPPM USY untuk informasi riset, hibah penelitian, pengabdian masyarakat, jurnal ilmiah, dan KKN.',
+    accent: 'violet',
+    isOfficial: true,
+    managersOnly: true,
   },
   {
     id: 'preset_pdti_usy',
-    name: 'PDTI USY',
+    name: 'Pusat Data dan Teknologi Informasi',
     handle: 'pdti_usy',
-    category: 'Akademik',
-    description: 'Laman resmi Pangkalan Data & Teknologi Informasi USY untuk layanan digital, kalender akademik, dan panduan sistem.',
+    category: 'Lembaga',
+    description: 'Laman resmi Pusat Data dan Teknologi Informasi (PDTI) USY untuk layanan digital, pangkalan data, dan panduan sistem kampus.',
     accent: 'violet',
     isOfficial: true,
+    managersOnly: true,
   },
   {
-    id: 'preset_bem_usy',
-    name: 'BEM USY',
-    handle: 'bem_usy',
-    category: 'Organisasi',
-    description: 'Laman resmi Badan Eksekutif Mahasiswa USY untuk kegiatan kemahasiswaan, aspirasi, dan kolaborasi antar prodi.',
+    id: 'preset_lembaga_halal_usy',
+    name: 'Lembaga Halal',
+    handle: 'lembaga_halal_usy',
+    category: 'Lembaga',
+    description: 'Laman resmi Lembaga Halal USY untuk pendampingan, edukasi, sertifikasi, dan kajian produk halal.',
+    accent: 'emerald',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_lpksy_usy',
+    name: 'Lembaga Pengembangan Kajian Syekh Yusuf',
+    handle: 'lpksy_usy',
+    category: 'Lembaga',
+    description: 'Laman resmi Lembaga Pengembangan Kajian Syekh Yusuf (LPKSY) USY untuk literasi, penelitian, dan pengembangan kajian ketokohan Syekh Yusuf Al Makassari.',
+    accent: 'amber',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_prodi_d3_keperawatan',
+    name: 'Prodi D3 Keperawatan',
+    handle: 'prodi_d3_keperawatan',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi D3 Keperawatan USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik, praktik, dan pengumuman resmi prodi.',
+    accent: 'emerald',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_prodi_d3_kebidanan',
+    name: 'Prodi D3 Kebidanan',
+    handle: 'prodi_d3_kebidanan',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi D3 Kebidanan USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik, praktik, dan pengumuman resmi prodi.',
+    accent: 'sky',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_prodi_s1_manajemen',
+    name: 'Prodi S1 Manajemen',
+    handle: 'prodi_s1_manajemen',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi S1 Manajemen USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik, seminar, dan pengumuman resmi prodi.',
+    accent: 'amber',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_prodi_s1_hukum',
+    name: 'Prodi S1 Hukum',
+    handle: 'prodi_s1_hukum',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi S1 Hukum USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik, kajian hukum, dan pengumuman resmi prodi.',
+    accent: 'indigo',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_prodi_s1_adm_kesehatan',
+    name: 'Prodi S1 Administrasi Kesehatan',
+    handle: 'prodi_s1_adm_kesehatan',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi S1 Administrasi Kesehatan USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik dan pengumuman resmi prodi.',
     accent: 'magenta',
     isOfficial: true,
+    managersOnly: true,
   },
-  ...STUDY_PROGRAMS.map((prodi, idx): DefaultPagePreset => {
-    const cleanHandle = `hmj_${prodi
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '')}`.slice(0, 40);
-    const palette: PageAccent[] = ['emerald', 'sky', 'amber', 'indigo', 'violet', 'magenta', 'emerald', 'sky'];
-    return {
-      id: `preset_${cleanHandle}`,
-      name: `HMJ ${prodi}`,
-      handle: cleanHandle,
-      category: 'Prodi',
-      description: `Laman resmi Himpunan Mahasiswa Jurusan / Program Studi ${prodi} Universitas Syekh Yusuf Al Makassari Gowa.`,
-      accent: palette[idx % palette.length],
-      isOfficial: true,
-    };
-  }),
+  {
+    id: 'preset_prodi_s1_kimia',
+    name: 'Prodi S1 Kimia',
+    handle: 'prodi_s1_kimia',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi S1 Kimia USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik, praktikum, dan pengumuman resmi prodi.',
+    accent: 'violet',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_prodi_s1_teknik_lingkungan',
+    name: 'Prodi S1 Teknik Lingkungan',
+    handle: 'prodi_s1_teknik_lingkungan',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi S1 Teknik Lingkungan USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik, lab, dan pengumuman resmi prodi.',
+    accent: 'emerald',
+    isOfficial: true,
+    managersOnly: true,
+  },
+  {
+    id: 'preset_prodi_s1_dkv',
+    name: 'Prodi S1 Desain Komunikasi Visual',
+    handle: 'prodi_s1_dkv',
+    category: 'Prodi',
+    description: 'Laman resmi Program Studi S1 Desain Komunikasi Visual USY (dikelola pengelola yang ditunjuk dev-01) untuk info akademik, pameran, dan pengumuman resmi prodi.',
+    accent: 'sky',
+    isOfficial: true,
+    managersOnly: true,
+  },
 ];
 
 export function isPageManager(
@@ -270,7 +445,7 @@ export function makeSafeId(prefix = 'id'): string {
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '');
 }
 
-export const ONLINE_WINDOW_MS = 3.5 * 60 * 1000;
+export const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
 export function isUserOnline(
   presence?: { isOnline?: boolean; lastSeenAt?: { toMillis?: () => number } | null } | null,

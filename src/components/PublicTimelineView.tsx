@@ -25,6 +25,7 @@ import {
 import { db } from '../lib/firebase';
 import {
   HERO_CAMPUS_PHOTO,
+  isPostExpired,
   LOGO_BARUGA,
   LOGO_USY,
   POST_CATEGORIES,
@@ -36,6 +37,7 @@ interface PublicTimelineViewProps {
   authUser: User | null;
   profile: UserProfile | null;
   isDark: boolean;
+  heroBannerUrl?: string;
   onToggleTheme: () => void;
   onOpenAuthWall: (reason: string) => void;
 }
@@ -46,6 +48,7 @@ export function PublicTimelineView({
   authUser,
   profile,
   isDark,
+  heroBannerUrl,
   onToggleTheme,
   onOpenAuthWall,
 }: PublicTimelineViewProps) {
@@ -55,6 +58,10 @@ export function PublicTimelineView({
   const [hasMore, setHasMore] = useState(false);
   const [filter, setFilter] = useState<'Semua' | PostCategory>('Semua');
   const [heroError, setHeroError] = useState(false);
+
+  useEffect(() => {
+    setHeroError(false);
+  }, [heroBannerUrl]);
 
   const toMillis = (ts?: { toMillis?: () => number } | null): number => {
     if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
@@ -115,6 +122,7 @@ export function PublicTimelineView({
   const filteredPosts = useMemo(
     () =>
       posts
+        .filter((p) => !isPostExpired(p))
         .filter((p) => filter === 'Semua' || p.category === filter)
         .sort((a, b) => Number(b.isPinned) - Number(a.isPinned)),
     [posts, filter]
@@ -263,7 +271,7 @@ export function PublicTimelineView({
             <div className="relative rounded-2xl overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] bg-[#16192B]">
               {!heroError ? (
                 <img
-                  src={HERO_CAMPUS_PHOTO}
+                  src={heroBannerUrl || HERO_CAMPUS_PHOTO}
                   alt="Halaman Universitas Syekh Yusuf Al Makassari Gowa"
                   referrerPolicy="no-referrer"
                   onError={() => setHeroError(true)}
@@ -294,7 +302,7 @@ export function PublicTimelineView({
 
             {/* Feed Header + Composer Trigger */}
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible pb-0.5 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
                 {(['Semua', ...POST_CATEGORIES] as const).map((item) => (
                   <button
                     key={item}
@@ -390,7 +398,7 @@ export function PublicTimelineView({
                 </div>
               </div>
               <p className="text-xs text-[#4F556D] dark:text-[#AEB4CC] leading-relaxed">
-                Anda dapat membaca linimasa kampus secara bebas. Untuk menyukai, berkomentar, membuat Laman, membuka jadwal kuliah, atau mengirim DM, silakan aktifkan akun civitas Anda.
+                Anda dapat membaca linimasa kampus secara bebas. Untuk menyukai, berkomentar, membuat Laman, membuka jadwal kuliah, atau mengirim pesan, silakan aktifkan akun civitas Anda.
               </p>
               <button
                 type="button"

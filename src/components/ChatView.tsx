@@ -26,10 +26,12 @@ import {
   isUserOnline,
   makeDmChatId,
   makeSafeId,
-  roleLabel,
+  timelineIdentity,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import { resolveAndSendMentionNotifications } from '../lib/notifications';
 import { ChatMessage, ChatRoom, UserPresence, UserProfile } from '../types';
+import { MentionPopover, RichTextWithMentionsAndLinks } from './MentionTools';
 import { UserAvatar } from './UserAvatar';
 
 interface ChatViewProps {
@@ -303,6 +305,16 @@ export function ChatView({
         lastSenderName: currentUser.displayName,
         hiddenBy: [],
       });
+
+      resolveAndSendMentionNotifications({
+        text: clean,
+        sender: currentUser,
+        allUsers: members,
+        targetType: 'chat',
+        targetId: activeChat.id,
+        contextTitle: activeChat.type === 'group' ? `di grup ${activeChat.name}` : 'di pesan',
+        chatRoom: activeChat,
+      }).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `chats/${activeChat.id}/messages`);
     } finally {
@@ -366,7 +378,7 @@ export function ChatView({
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">Pesan</h1>
           <p className="text-xs sm:text-sm text-[#585E75] dark:text-[#9AA1BA]">
-            DM privat &amp; grup chat kelas, UKM, atau bimbingan.
+            Pesan pribadi &amp; grup chat kelas, UKM, atau bimbingan.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -379,7 +391,7 @@ export function ChatView({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] text-xs font-semibold cursor-pointer"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
-            DM Baru
+            Pesan Baru
           </button>
           <button
             type="button"
@@ -395,13 +407,13 @@ export function ChatView({
         </div>
       </div>
 
-      {/* Modal: New DM or Group */}
+      {/* Modal: New Message or Group */}
       {showNewModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-5 space-y-4 max-h-[85vh] flex flex-col">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">
-                {showNewModal === 'dm' ? 'Mulai DM Baru' : 'Buat Grup Chat'}
+                {showNewModal === 'dm' ? 'Mulai Pesan Baru' : 'Buat Grup Chat'}
               </h2>
               <button type="button" onClick={() => setShowNewModal(null)} className="p-1 cursor-pointer">
                 <X className="w-4 h-4" />
@@ -470,7 +482,15 @@ export function ChatView({
                         <div className="min-w-0">
                           <div className="text-sm font-semibold truncate">{member.displayName}</div>
                           <div className="text-xs text-[#69708A] dark:text-[#8F96B2] truncate">
-                            {roleLabel(member.role)} &middot; {member.studyProgram}
+                            {(() => {
+                              const id = timelineIdentity({
+                                role: member.role,
+                                studyProgram: member.studyProgram,
+                                faculty: member.faculty,
+                                staffUnit: member.staffUnit,
+                              });
+                              return id.secondary ? `${id.primary} · ${id.secondary}` : id.primary;
+                            })()}
                           </div>
                         </div>
                       </div>
@@ -510,7 +530,7 @@ export function ChatView({
           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F0F2F7] dark:bg-[#0F121D]">
             {([
               ['all', 'Semua'],
-              ['dm', 'DM'],
+              ['dm', 'Pribadi'],
               ['group', 'Grup'],
             ] as const).map(([key, label]) => (
               <button
@@ -531,7 +551,7 @@ export function ChatView({
           <div className="flex-1 space-y-1 overflow-y-auto">
             {filteredChats.length === 0 ? (
               <div className="py-10 px-3 text-center text-xs text-[#69708A] dark:text-[#8F96B2]">
-                Belum ada percakapan. Klik <strong>DM Baru</strong> atau <strong>Grup Baru</strong> untuk mulai mengobrol.
+                Belum ada percakapan. Klik <strong>Pesan Baru</strong> atau <strong>Grup Baru</strong> untuk mulai mengobrol.
               </div>
             ) : (
               filteredChats.map((room) => {
@@ -706,7 +726,11 @@ export function ChatView({
                               : 'bg-[#F0F2F7] dark:bg-[#1E2233] text-[#111322] dark:text-[#F1F3FA]'
                           }`}
                         >
-                          {msg.text}
+                          <RichTextWithMentionsAndLinks
+                            text={msg.text}
+                            users={members}
+                            inverse={mine}
+                          />
                         </div>
                         <span className="text-[10px] text-[#8E95AE] mt-0.5 px-1 tabular-nums">
                           {formatRelativeTime(msg.createdAt)}
@@ -720,14 +744,31 @@ export function ChatView({
 
               <form
                 onSubmit={handleSendMessage}
-                className="p-3 border-t border-[#EFF1F6] dark:border-[#212638] flex items-center gap-2"
+                className="relative p-3 border-t border-[#EFF1F6] dark:border-[#212638] flex items-center gap-2"
               >
+                <MentionPopover
+                  text={draft}
+                  currentUser={currentUser}
+                  users={
+                    activeChat.type === 'group'
+                      ? members.filter((m) => activeChat.participantIds.includes(m.uid))
+                      : members
+                  }
+                  allowAllTag={activeChat.type === 'group'}
+                  allTagHint="Beritahu semua anggota grup"
+                  position="above"
+                  onSelect={setDraft}
+                />
                 <input
                   type="text"
                   maxLength={VALIDATION_LIMITS.messageMax}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Tulis pesan..."
+                  placeholder={
+                    activeChat.type === 'group'
+                      ? 'Tulis pesan (ketik @semua atau @nama)...'
+                      : 'Tulis pesan...'
+                  }
                   className="flex-1 min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/35"
                 />
                 <button

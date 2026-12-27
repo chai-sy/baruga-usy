@@ -1,3 +1,5 @@
+import { ClassReminderPreference } from '../types';
+
 const SOUND_KEY = 'baruga_usy_msg_sound';
 const ONLINE_KEY = 'baruga_usy_show_online';
 
@@ -84,3 +86,56 @@ export function playMessageSound(): void {
     // ignore autoplay restriction errors gracefully
   }
 }
+
+const CLASS_REMINDER_KEY = 'baruga_usy_class_reminder';
+
+export const DEFAULT_CLASS_REMINDER: ClassReminderPreference = {
+  mode: '24h',
+  specificTime: '19:00',
+  minutesBefore: 60,
+};
+
+export function getClassReminderPreference(): ClassReminderPreference {
+  try {
+    const raw = localStorage.getItem(CLASS_REMINDER_KEY);
+    if (!raw) return DEFAULT_CLASS_REMINDER;
+    const parsed = JSON.parse(raw) as Partial<ClassReminderPreference>;
+    const validModes = ['off', '24h', '6h', '1h', '30m', 'custom_time'];
+    const mode = parsed.mode && validModes.includes(parsed.mode)
+      ? parsed.mode
+      : '24h';
+    return {
+      mode,
+      specificTime: typeof parsed.specificTime === 'string' && /^\d{2}:\d{2}$/.test(parsed.specificTime)
+        ? parsed.specificTime
+        : '19:00',
+      minutesBefore: typeof parsed.minutesBefore === 'number' && parsed.minutesBefore > 0
+        ? parsed.minutesBefore
+        : 60,
+    };
+  } catch {
+    return DEFAULT_CLASS_REMINDER;
+  }
+}
+
+export function setClassReminderPreference(pref: ClassReminderPreference): void {
+  try {
+    localStorage.setItem(CLASS_REMINDER_KEY, JSON.stringify(pref));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function sendBrowserNotification(title: string, body: string): void {
+  try {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    new Notification(title, {
+      body,
+      icon: '/assets/aistudio/Baruga-logo_90fad58b.png',
+    });
+  } catch {
+    // ignore browser notification failures
+  }
+}
+

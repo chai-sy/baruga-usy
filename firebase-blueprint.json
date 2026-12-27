@@ -14,8 +14,10 @@
         "isAdmin": { "type": "boolean" },
         "nimNidn": { "type": "string", "minLength": 3, "maxLength": 32 },
         "batchYear": { "type": "string", "maxLength": 10 },
+        "classGroup": { "type": "string", "maxLength": 20 },
         "bio": { "type": "string", "maxLength": 280 },
         "photoUrl": { "type": "string", "maxLength": 35000 },
+        "bannerUrl": { "type": "string", "maxLength": 150000, "description": "Optional profile banner/cover image URL or compressed JPEG/PNG/WebP data URL" },
         "verificationStatus": { "type": "string", "enum": ["pending", "verified", "rejected"] },
         "claimStatus": { "type": "string", "enum": ["unclaimed", "claimed"] },
         "claimedProfileId": { "type": "string", "maxLength": 128 },
@@ -39,9 +41,30 @@
       },
       "required": ["uid", "email", "updatedAt"]
     },
+    "NimRegistry": {
+      "title": "NimRegistry",
+      "description": "Prevents duplicate student accounts from registering the same NIM.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global public app settings controlled exclusively by dev-01 (e.g. hero banner image).",
+      "type": "object",
+      "properties": {
+        "heroImageUrl": { "type": "string", "maxLength": 150000 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["heroImageUrl", "updatedAt"]
+    },
     "AcademicData": {
       "title": "AcademicData",
-      "description": "Compact per-user Everytime-style weekly timetable and GPA courses.",
+      "description": "Compact per-user weekly timetable and GPA courses.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -50,6 +73,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "timetable", "gpaCourses", "updatedAt"]
+    },
+    "SharedCourseSchedule": {
+      "title": "SharedCourseSchedule",
+      "description": "Lecturer-published class schedules synced automatically to matching students (Prodi, Angkatan, Kelas).",
+      "type": "object",
+      "properties": {
+        "courseName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "lecturerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lecturerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "studyProgram": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "batchYear": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "classGroup": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "room": { "type": "string", "maxLength": 40 },
+        "day": { "type": "string", "enum": ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"] },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "credits": { "type": "integer" },
+        "color": { "type": "string", "enum": ["indigo", "violet", "magenta", "emerald", "amber", "sky"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseName", "lecturerId", "lecturerName", "studyProgram", "batchYear", "classGroup", "room", "day", "startTime", "endTime", "credits", "color", "createdAt", "updatedAt"]
     },
     "Bookmark": {
       "title": "Bookmark",
@@ -77,6 +122,9 @@
         "followerCount": { "type": "integer" },
         "postCount": { "type": "integer" },
         "accent": { "type": "string", "enum": ["indigo", "violet", "magenta", "emerald", "amber", "sky"] },
+        "photoUrl": { "type": "string", "maxLength": 35000, "description": "Optional Laman logo/avatar URL or compressed JPEG/PNG/WebP data URL" },
+        "bannerUrl": { "type": "string", "maxLength": 150000, "description": "Optional Laman banner/cover image URL or compressed JPEG/PNG/WebP data URL" },
+        "managersOnly": { "type": "boolean", "description": "When true, only Admin, creator, or managerIds may publish posts tagged to this Laman" },
         "managerIds": { "type": "array", "description": "Up to 20 verified user UIDs assigned by Admin to manage this Laman" },
         "rejectionReason": { "type": "string", "maxLength": 240 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -96,7 +144,7 @@
     },
     "Post": {
       "title": "Post",
-      "description": "Timeline or Page post by a verified USY member.",
+      "description": "Timeline or Page post by a verified USY member (500-day active lifespan).",
       "type": "object",
       "properties": {
         "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -114,8 +162,10 @@
         "pageName": { "type": "string", "maxLength": 80 },
         "isPinned": { "type": "boolean" },
         "likeCount": { "type": "integer" },
+        "reactionCounts": { "type": "object", "description": "Compact counts per emoji key (max 6 keys)" },
         "commentCount": { "type": "integer" },
         "status": { "type": "string", "enum": ["active", "hidden"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -123,13 +173,24 @@
     },
     "PostLike": {
       "title": "PostLike",
-      "description": "Tracks a user liking a post.",
+      "description": "Tracks a user liking a post (legacy).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "createdAt"]
+    },
+    "PostReaction": {
+      "title": "PostReaction",
+      "description": "Tracks a user's emoji reaction on a post.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "emoji": { "type": "string", "enum": ["👍", "❤️", "😂", "😮", "🙏", "🎉"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "emoji", "createdAt"]
     },
     "Comment": {
       "title": "Comment",
@@ -170,7 +231,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Single message inside a DM or group chat room.",
+      "description": "Single message inside a chat room.",
       "type": "object",
       "properties": {
         "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -182,6 +243,25 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["chatId", "senderId", "senderName", "senderRole", "text", "linkUrl", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user in-app notification for mentions, broadcasts, reactions, comments, and class schedules.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "senderRole": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
+        "type": { "type": "string", "enum": ["mention", "reaction", "comment", "page_broadcast", "campus_broadcast", "class_schedule", "system"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 240 },
+        "targetType": { "type": "string", "enum": ["post", "chat", "page", "academic", "profile", ""] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "senderId", "senderName", "senderRole", "type", "title", "body", "targetType", "targetId", "read", "createdAt"]
     },
     "Report": {
       "title": "Report",
@@ -219,9 +299,17 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Trusted admin role registry (read-only from client)."
     },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Global public UI settings (hero banner image) editable only by dev-01."
+    },
+    "/nim_registry/{nimKey}": {
+      "schema": { "$ref": "#/entities/NimRegistry" },
+      "description": "Unique student NIM registry preventing duplicate claims."
+    },
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Public campus member profiles (verified status controlled by Admin Pangkalan Data USY)."
+      "description": "Public campus member profiles (verified status controlled by dev-01)."
     },
     "/users_private/{uid}": {
       "schema": { "$ref": "#/entities/UserPrivate" },
@@ -235,6 +323,10 @@
       "schema": { "$ref": "#/entities/Bookmark" },
       "description": "Owner-only saved post bookmarks."
     },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/SharedCourseSchedule" },
+      "description": "Lecturer-published course schedules shared to matching students."
+    },
     "/pages/{pageId}": {
       "schema": { "$ref": "#/entities/CampusPage" },
       "description": "Campus Pages proposed by civitas and approved by Admin."
@@ -245,11 +337,15 @@
     },
     "/posts/{postId}": {
       "schema": { "$ref": "#/entities/Post" },
-      "description": "Timeline and Page posts readable only by verified civitas and Admin."
+      "description": "Timeline and Page posts readable only by verified civitas and Admin (500-day active lifespan)."
     },
     "/posts/{postId}/likes/{uid}": {
       "schema": { "$ref": "#/entities/PostLike" },
-      "description": "Atomic likes for posts."
+      "description": "Atomic likes for posts (legacy)."
+    },
+    "/posts/{postId}/reactions/{uid}": {
+      "schema": { "$ref": "#/entities/PostReaction" },
+      "description": "Emoji reactions per user on posts."
     },
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/Comment" },
@@ -257,11 +353,15 @@
     },
     "/chats/{chatId}": {
       "schema": { "$ref": "#/entities/ChatRoom" },
-      "description": "DM and group chat metadata accessible only to participants."
+      "description": "Direct and group chat metadata accessible only to participants."
     },
     "/chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Real-time messages inside a DM or group chat room."
+      "description": "Real-time messages inside a chat room."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User-scoped notifications for mentions, broadcasts, reactions, comments, and class schedules."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/Report" },

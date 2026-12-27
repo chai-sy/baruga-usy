@@ -16,10 +16,13 @@ import {
   Database,
   Download,
   Edit3,
+  Image as ImageIcon,
   Link2,
+  Lock,
   LogOut,
   MessageSquare,
   Moon,
+  RotateCcw,
   ShieldCheck,
   Sun,
   Trash2,
@@ -29,8 +32,12 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { clearDemoData, seedDemoData } from '../lib/demoData';
 import {
+  CLASS_GROUPS,
   DEFAULT_OFFICIAL_PAGES,
+  DEV_DISPLAY_NAME,
   hasAdminAccess,
+  HERO_CAMPUS_PHOTO,
+  makeNimRegistryKey,
   makeSafeId,
   NON_PRODI_OPTION,
   roleLabel,
@@ -38,9 +45,16 @@ import {
   STUDY_PROGRAMS,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { compressAvatarFile, sanitizeAvatarUrl } from '../lib/imageUtils';
-import { CampusPage, PostItem, ReportItem, UserProfile } from '../types';
+import { DEFAULT_USY_LECTURERS } from '../lib/lecturerPresets';
+import {
+  compressAvatarFile,
+  compressBannerFile,
+  sanitizeAvatarUrl,
+  sanitizeBannerUrl,
+} from '../lib/imageUtils';
+import { CampusPage, PostItem, ReactionEmoji, ReportItem, UserProfile } from '../types';
 import { PostCard } from './PostCard';
+import { PageAvatar } from './PageAvatar';
 import { UserAvatar } from './UserAvatar';
 import { SelectDropdown } from './ui/SelectDropdown';
 
@@ -56,20 +70,26 @@ interface ProfileViewProps {
   reports: ReportItem[];
   bookmarkedPostIds: Set<string>;
   likedPostIds: Set<string>;
+  userReactions?: Record<string, ReactionEmoji>;
   onToggleLike: (post: PostItem) => Promise<void>;
+  onReact?: (post: PostItem, emoji: ReactionEmoji) => Promise<void>;
   onToggleBookmark: (post: PostItem) => Promise<void>;
   onPostDeleted: (postId: string) => void;
   onPostUpdated: (postId: string, patch: Partial<PostItem>) => void;
   onProfileUpdated: (patch: Partial<UserProfile>) => void;
   onUserCreated: (user: UserProfile) => void;
   onUserDeleted: (uid: string) => void;
+  onUserReset: (uid: string, restoredPreset?: UserProfile) => void;
   onUserModerated: (uid: string, patch: Partial<UserProfile>) => void;
   onPageCreated: (page: CampusPage) => void;
   onPageModerated: (pageId: string, patch: Partial<CampusPage>) => void;
+  onPageDeleted: (pageId: string) => void;
   onReportModerated: (reportId: string, patch: Partial<ReportItem>) => void;
   onStartDm: (uid: string, name: string) => void;
   onOpenPage: (pageId: string) => void;
   onOpenProfile: (uid: string, fallbackName?: string, openEdit?: boolean) => void;
+  heroBannerUrl?: string;
+  onUpdateHeroBanner?: (url: string) => Promise<void>;
   isDark: boolean;
   onToggleTheme: () => void;
   onSignOut: () => Promise<void>;
@@ -90,20 +110,26 @@ export function ProfileView({
   reports,
   bookmarkedPostIds,
   likedPostIds,
+  userReactions,
   onToggleLike,
+  onReact,
   onToggleBookmark,
   onPostDeleted,
   onPostUpdated,
   onProfileUpdated,
   onUserCreated,
   onUserDeleted,
+  onUserReset,
   onUserModerated,
   onPageCreated,
   onPageModerated,
+  onPageDeleted,
   onReportModerated,
   onStartDm,
   onOpenPage,
   onOpenProfile,
+  heroBannerUrl,
+  onUpdateHeroBanner,
   isDark,
   onToggleTheme,
   onSignOut,
@@ -114,7 +140,10 @@ export function ProfileView({
   const isAdmin = hasAdminAccess(currentUser);
   const isSelf = !viewedUser || viewedUser.uid === currentUser.uid;
   const activeProfile: UserProfile = isSelf ? currentUser : viewedUser;
-  const displayName = activeProfile.displayName || viewedFallbackName || 'Civitas USY';
+  const isDevProfile = activeProfile.role === 'admin';
+  const displayName = isDevProfile
+    ? DEV_DISPLAY_NAME
+    : activeProfile.displayName || viewedFallbackName || 'Civitas USY';
 
   const idLabel = (role: string) =>
     role === 'dosen' ? 'NUPTK' : role === 'staf' ? 'ID Pegawai' : role === 'admin' ? 'ID' : 'NIM';
@@ -135,21 +164,41 @@ export function ProfileView({
   const [bioDraft, setBioDraft] = useState(currentUser.bio);
   const [savingBio, setSavingBio] = useState(false);
 
-  // Avatar editor (self or Admin on any profile)
-  const canEditPhoto = isSelf || isAdmin;
+  // Student classGroup quick editor (self & mahasiswa only)
+  const [savingClassGroup, setSavingClassGroup] = useState(false);
+
+  // Avatar editor (self or Admin on non-dev profile)
+  const canEditPhoto = isSelf || (isAdmin && !isDevProfile);
   const [showPhotoEditor, setShowPhotoEditor] = useState(false);
   const [photoLinkDraft, setPhotoLinkDraft] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoMsg, setPhotoMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Admin: inline Edit Profil form (e.g., changing Rektor title, prodi, role, ID, status)
-  const [showAdminEdit, setShowAdminEdit] = useState(isAdmin && initialEditOpen);
+  // Baruga hero banner editor (dev-01 only)
+  const [bannerUrlDraft, setBannerUrlDraft] = useState('');
+  const [bannerBusy, setBannerBusy] = useState(false);
+  const [bannerMsg, setBannerMsg] = useState('');
+  const bannerFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Profile banner editor (dosen, mahasiswa, tendik — dev-01 stays minimalist)
+  const canShowProfileBanner = !isDevProfile;
+  const canEditProfileBanner = canShowProfileBanner && (isSelf || isAdmin);
+  const [showProfileBannerEditor, setShowProfileBannerEditor] = useState(false);
+  const [profileBannerLinkDraft, setProfileBannerLinkDraft] = useState('');
+  const [profileBannerBusy, setProfileBannerBusy] = useState(false);
+  const [profileBannerMsg, setProfileBannerMsg] = useState('');
+  const profileBannerFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Admin: inline Edit Profil form (ONLY for dev-01 editing OTHER non-admin users)
+  const canAdminEditTarget = isAdmin && !isSelf && !isDevProfile;
+  const [showAdminEdit, setShowAdminEdit] = useState(canAdminEditTarget && initialEditOpen);
   const [editName, setEditName] = useState(activeProfile.displayName || '');
   const [editRole, setEditRole] = useState<UserProfile['role']>(activeProfile.role || 'mahasiswa');
   const [editIdNum, setEditIdNum] = useState(activeProfile.nimNidn || '');
   const [editProdi, setEditProdi] = useState(activeProfile.studyProgram || STUDY_PROGRAMS[0]);
   const [editBatch, setEditBatch] = useState(activeProfile.batchYear || '');
+  const [editClassGroup, setEditClassGroup] = useState(activeProfile.classGroup || 'A');
   const [editUnit, setEditUnit] = useState(activeProfile.staffUnit || '');
   const [editBio, setEditBio] = useState(activeProfile.bio || '');
   const [editStatus, setEditStatus] = useState<UserProfile['verificationStatus']>(
@@ -159,12 +208,22 @@ export function ProfileView({
   const [editSaving, setEditSaving] = useState(false);
   const [editMsg, setEditMsg] = useState('');
 
+  // Reset Profil state (dev-01 only, any non-admin claimed/registered user)
+  const canResetProfile =
+    isAdmin && !isSelf && !isDevProfile && activeProfile.claimStatus !== 'unclaimed';
+  const [confirmResetProfile, setConfirmResetProfile] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+
+  // Delete Laman inline confirmation (dev-01 only)
+  const [confirmDeletePageId, setConfirmDeletePageId] = useState<string | null>(null);
+
   const openAdminEditForm = () => {
     setEditName(activeProfile.displayName || '');
-    setEditRole(activeProfile.role || 'mahasiswa');
+    setEditRole(activeProfile.role === 'admin' ? 'staf' : activeProfile.role || 'mahasiswa');
     setEditIdNum(activeProfile.nimNidn || '');
     setEditProdi(activeProfile.studyProgram || STUDY_PROGRAMS[0]);
     setEditBatch(activeProfile.batchYear || '');
+    setEditClassGroup(activeProfile.classGroup || 'A');
     setEditUnit(activeProfile.staffUnit || '');
     setEditBio(activeProfile.bio || '');
     setEditStatus(activeProfile.verificationStatus || 'verified');
@@ -175,12 +234,16 @@ export function ProfileView({
 
   const handleSaveAdminEdit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canAdminEditTarget) return;
     setEditMsg('');
     const cleanName = editName.trim().slice(0, VALIDATION_LIMITS.displayNameMax);
     const cleanId = editIdNum.trim().slice(0, VALIDATION_LIMITS.nimNidnMax);
     const cleanProdi = editProdi.trim().slice(0, VALIDATION_LIMITS.studyProgramMax);
-    const cleanBatch = editBatch.trim().slice(0, VALIDATION_LIMITS.batchYearMax);
-    const cleanUnit = editUnit.trim().slice(0, 80);
+    const cleanBatch =
+      editRole === 'mahasiswa' ? editBatch.trim().slice(0, VALIDATION_LIMITS.batchYearMax) : '';
+    const cleanClassGroup = editRole === 'mahasiswa' ? editClassGroup : '';
+    const cleanUnit =
+      editRole === 'dosen' || editRole === 'staf' ? editUnit.trim().slice(0, 80) : '';
     const cleanBio = editBio.trim().slice(0, VALIDATION_LIMITS.bioMax);
 
     if (cleanName.length < 2) {
@@ -206,16 +269,13 @@ export function ProfileView({
         nimNidn: cleanId,
         studyProgram: cleanProdi,
         batchYear: cleanBatch,
+        classGroup: cleanClassGroup,
         staffUnit: cleanUnit,
         bio: cleanBio,
+        verificationStatus: editStatus,
+        ...(activeProfile.claimStatus !== 'unclaimed' ? { isAdmin: editIsAdmin } : {}),
         updatedAt: serverTimestamp(),
       };
-      if (!isSelf) {
-        patch.verificationStatus = editStatus;
-        if (activeProfile.claimStatus !== 'unclaimed') {
-          patch.isAdmin = editIsAdmin;
-        }
-      }
 
       await updateDoc(doc(db, 'users', activeProfile.uid), patch);
       const localPatch: Partial<UserProfile> = {
@@ -224,18 +284,12 @@ export function ProfileView({
         nimNidn: cleanId,
         studyProgram: cleanProdi,
         batchYear: cleanBatch,
+        classGroup: cleanClassGroup,
         staffUnit: cleanUnit,
         bio: cleanBio,
-        ...(!isSelf
-          ? {
-              verificationStatus: editStatus,
-              ...(activeProfile.claimStatus !== 'unclaimed' ? { isAdmin: editIsAdmin } : {}),
-            }
-          : {}),
+        verificationStatus: editStatus,
+        ...(activeProfile.claimStatus !== 'unclaimed' ? { isAdmin: editIsAdmin } : {}),
       };
-      if (isSelf) {
-        onProfileUpdated(localPatch);
-      }
       onUserModerated(activeProfile.uid, localPatch);
       setEditMsg('Perubahan profil berhasil disimpan.');
       setTimeout(() => {
@@ -335,6 +389,85 @@ export function ProfileView({
     [allUsers]
   );
 
+  const [bulkLectBusy, setBulkLectBusy] = useState(false);
+  const [bulkLectMsg, setBulkLectMsg] = useState('');
+  const [unclaimedQuery, setUnclaimedQuery] = useState('');
+
+  const missingLecturerPresets = useMemo(() => {
+    const existingUids = new Set(allUsers.map((u) => u.uid));
+    const existingNames = new Set(
+      allUsers.map((u) => u.displayName.trim().toLowerCase())
+    );
+    const existingIds = new Set(
+      allUsers.map((u) => (u.nimNidn || '').trim()).filter((x) => x.length >= 3)
+    );
+    return DEFAULT_USY_LECTURERS.filter(
+      (p) =>
+        !existingUids.has(p.id) &&
+        !existingNames.has(p.displayName.trim().toLowerCase()) &&
+        !existingIds.has(p.nimNidn.trim())
+    );
+  }, [allUsers]);
+
+  const filteredUnclaimedStaff = useMemo(() => {
+    const q = unclaimedQuery.trim().toLowerCase();
+    if (!q) return unclaimedStaff;
+    return unclaimedStaff.filter((u) =>
+      `${u.displayName} ${u.studyProgram} ${u.staffUnit || ''} ${u.nimNidn}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [unclaimedStaff, unclaimedQuery]);
+
+  const handleImportDefaultLecturers = async () => {
+    if (missingLecturerPresets.length === 0) {
+      setBulkLectMsg(
+        `Seluruh ${DEFAULT_USY_LECTURERS.length} profil dosen USY sudah tersedia.`
+      );
+      return;
+    }
+    setBulkLectBusy(true);
+    setBulkLectMsg('');
+    try {
+      const batch = writeBatch(db);
+      const created: UserProfile[] = [];
+      for (const preset of missingLecturerPresets) {
+        const data = {
+          uid: preset.id,
+          displayName: preset.displayName.slice(0, VALIDATION_LIMITS.displayNameMax),
+          role: 'dosen' as const,
+          faculty: '',
+          studyProgram: preset.studyProgram.slice(0, VALIDATION_LIMITS.studyProgramMax),
+          staffUnit: preset.staffUnit.slice(0, 80),
+          nimNidn: preset.nimNidn.slice(0, VALIDATION_LIMITS.nimNidnMax),
+          batchYear: '',
+          bio: '',
+          photoUrl: preset.photoUrl ? sanitizeAvatarUrl(preset.photoUrl) : '',
+          verificationStatus: 'verified' as const,
+          claimStatus: 'unclaimed' as const,
+          verifiedBy: currentUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(doc(db, 'users', preset.id), data);
+        created.push({
+          ...data,
+          createdAt: null,
+          updatedAt: null,
+        });
+      }
+      await batch.commit();
+      created.forEach((u) => onUserCreated(u));
+      setBulkLectMsg(
+        `Berhasil menambahkan ${created.length} profil dosen USY siap diklaim (tanpa email/telepon/alamat/NPWP).`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'users');
+    } finally {
+      setBulkLectBusy(false);
+    }
+  };
+
   const pendingPages = useMemo(
     () => allPages.filter((p) => p.status === 'pending'),
     [allPages]
@@ -355,7 +488,7 @@ export function ProfileView({
 
   const handleCreateDefaultPages = async () => {
     if (missingPresets.length === 0) {
-      setPresetMsg('Seluruh 11 Laman resmi default sudah tersedia.');
+      setPresetMsg(`Seluruh ${DEFAULT_OFFICIAL_PAGES.length} Laman resmi default sudah tersedia.`);
       return;
     }
     setPresetBusy(true);
@@ -373,6 +506,8 @@ export function ProfileView({
           creatorName: currentUser.displayName,
           status: 'approved' as const,
           isOfficial: preset.isOfficial,
+          managersOnly: Boolean(preset.managersOnly),
+          photoUrl: '',
           followerCount: 0,
           postCount: 0,
           accent: preset.accent,
@@ -391,7 +526,7 @@ export function ProfileView({
       await batch.commit();
       created.forEach((pg) => onPageCreated(pg));
       setPresetMsg(
-        `Berhasil membuat ${created.length} Laman resmi (Rektorat, PDTI, BEM, dan HMJ Prodi). Klik "Atur" untuk menyerahkan ke pengelolanya.`
+        `Berhasil membuat ${created.length} Laman resmi (Rektorat, Lembaga, dan Prodi). Klik "Atur" untuk menyerahkan ke pengelolanya.`
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'pages');
@@ -455,6 +590,55 @@ export function ProfileView({
     await saveAvatarToProfile(clean);
   };
 
+  const saveBannerToProfile = async (nextBannerUrl: string) => {
+    if (!canEditProfileBanner) return;
+    setProfileBannerBusy(true);
+    setProfileBannerMsg('');
+    try {
+      await updateDoc(doc(db, 'users', activeProfile.uid), {
+        bannerUrl: nextBannerUrl,
+        updatedAt: serverTimestamp(),
+      });
+      if (isSelf) onProfileUpdated({ bannerUrl: nextBannerUrl });
+      onUserModerated(activeProfile.uid, { bannerUrl: nextBannerUrl });
+      setProfileBannerLinkDraft('');
+      setProfileBannerMsg(nextBannerUrl ? 'Banner profil berhasil diperbarui.' : 'Banner profil dihapus.');
+      setTimeout(() => {
+        setShowProfileBannerEditor(false);
+        setProfileBannerMsg('');
+      }, 900);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${activeProfile.uid}`);
+    } finally {
+      setProfileBannerBusy(false);
+    }
+  };
+
+  const handleProfileBannerFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProfileBannerBusy(true);
+    setProfileBannerMsg('');
+    try {
+      const compressed = await compressBannerFile(file);
+      await saveBannerToProfile(compressed);
+    } catch (err) {
+      setProfileBannerMsg(err instanceof Error ? err.message : 'Gagal memproses gambar banner.');
+      setProfileBannerBusy(false);
+    }
+  };
+
+  const handleSaveProfileBannerLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = sanitizeBannerUrl(profileBannerLinkDraft);
+    if (!clean) {
+      setProfileBannerMsg('Tautan banner harus diawali https:// atau http://');
+      return;
+    }
+    await saveBannerToProfile(clean);
+  };
+
   const handleSaveBio = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = bioDraft.trim().slice(0, VALIDATION_LIMITS.bioMax);
@@ -471,6 +655,139 @@ export function ProfileView({
       handleFirestoreError(error, OperationType.UPDATE, `users/${currentUser.uid}`);
     } finally {
       setSavingBio(false);
+    }
+  };
+
+  const handleSaveStudentClassGroup = async (nextClass: string) => {
+    if (!isSelf || currentUser.role !== 'mahasiswa') return;
+    setSavingClassGroup(true);
+    try {
+      await updateDoc(doc(db, 'users', currentUser.uid), {
+        classGroup: nextClass,
+        updatedAt: serverTimestamp(),
+      });
+      onProfileUpdated({ classGroup: nextClass });
+      onUserModerated(currentUser.uid, { classGroup: nextClass });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${currentUser.uid}`);
+    } finally {
+      setSavingClassGroup(false);
+    }
+  };
+
+  const handleBannerFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUpdateHeroBanner) return;
+    setBannerBusy(true);
+    setBannerMsg('');
+    try {
+      const compressed = await compressBannerFile(file);
+      await onUpdateHeroBanner(compressed);
+      setBannerUrlDraft('');
+      setBannerMsg('Gambar utama Baruga berhasil diperbarui.');
+    } catch (err) {
+      setBannerMsg(err instanceof Error ? err.message : 'Gagal memproses gambar banner.');
+    } finally {
+      setBannerBusy(false);
+    }
+  };
+
+  const handleSaveBannerUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateHeroBanner) return;
+    const clean = sanitizeBannerUrl(bannerUrlDraft);
+    if (!clean) {
+      setBannerMsg('Tautan gambar harus diawali https:// atau http://');
+      return;
+    }
+    setBannerBusy(true);
+    setBannerMsg('');
+    try {
+      await onUpdateHeroBanner(clean);
+      setBannerUrlDraft('');
+      setBannerMsg('Gambar utama Baruga berhasil diperbarui.');
+    } catch {
+      setBannerMsg('Gagal menyimpan tautan banner.');
+    } finally {
+      setBannerBusy(false);
+    }
+  };
+
+  const handleResetBanner = async () => {
+    if (!onUpdateHeroBanner) return;
+    setBannerBusy(true);
+    setBannerMsg('');
+    try {
+      await onUpdateHeroBanner('');
+      setBannerMsg('Gambar utama dikembalikan ke foto kampus bawaan.');
+    } catch {
+      setBannerMsg('Gagal mengembalikan gambar banner.');
+    } finally {
+      setBannerBusy(false);
+    }
+  };
+
+  const handleResetUserProfile = async () => {
+    if (!canResetProfile) return;
+    setResetBusy(true);
+    try {
+      await deleteDoc(doc(db, 'users', activeProfile.uid));
+
+      if (activeProfile.role === 'mahasiswa' && activeProfile.nimNidn) {
+        const nimKey = makeNimRegistryKey(activeProfile.nimNidn);
+        if (nimKey) {
+          await deleteDoc(doc(db, 'nim_registry', nimKey)).catch(() => {});
+        }
+        onUserReset(activeProfile.uid);
+      } else if (activeProfile.role === 'dosen' || activeProfile.role === 'staf') {
+        const restoredId = makeSafeId('pre');
+        const restoredData = {
+          uid: restoredId,
+          displayName: activeProfile.displayName,
+          role: activeProfile.role,
+          faculty: '',
+          studyProgram: activeProfile.studyProgram || STUDY_PROGRAMS[0],
+          staffUnit: activeProfile.staffUnit || '',
+          isAdmin: false,
+          nimNidn: activeProfile.nimNidn || '',
+          batchYear: '',
+          classGroup: '',
+          bio: activeProfile.bio || '',
+          photoUrl: activeProfile.photoUrl || '',
+          verificationStatus: 'verified' as const,
+          claimStatus: 'unclaimed' as const,
+          verifiedBy: currentUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'users', restoredId), restoredData);
+        onUserReset(activeProfile.uid, {
+          ...restoredData,
+          createdAt: null,
+          updatedAt: null,
+        });
+      } else {
+        onUserReset(activeProfile.uid);
+      }
+
+      setConfirmResetProfile(false);
+      if (onBackFromMember) onBackFromMember();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${activeProfile.uid}`);
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleAdminDeletePage = async (pageId: string) => {
+    if (!isAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'pages', pageId));
+      onPageDeleted(pageId);
+      setConfirmDeletePageId(null);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `pages/${pageId}`);
     }
   };
 
@@ -657,7 +974,43 @@ export function ProfileView({
 
       {/* Unified Full-Page Profile Card (identical for self & other civitas, zero clipping) */}
       <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl overflow-hidden">
-        <div className="h-24 bg-pdti-gradient" />
+        {canShowProfileBanner && activeProfile.bannerUrl ? (
+          <div className="relative h-36 sm:h-48 bg-pdti-gradient overflow-hidden">
+            <img
+              src={activeProfile.bannerUrl}
+              alt={`Banner profil ${displayName}`}
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/15 pointer-events-none" />
+            {canEditProfileBanner && (
+              <button
+                type="button"
+                onClick={() => setShowProfileBannerEditor((v) => !v)}
+                title="Ubah banner profil"
+                aria-label="Ubah banner profil"
+                className="absolute top-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/55 hover:bg-black/70 text-white text-xs font-semibold backdrop-blur-sm cursor-pointer transition-colors"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                Banner
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="relative h-24 bg-pdti-gradient">
+            {canEditProfileBanner && (
+              <button
+                type="button"
+                onClick={() => setShowProfileBannerEditor((v) => !v)}
+                title="Ubah banner profil"
+                aria-label="Ubah banner profil"
+                className="absolute top-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/35 hover:bg-black/50 text-white text-xs font-semibold backdrop-blur-sm cursor-pointer transition-colors"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                Banner
+              </button>
+            )}
+          </div>
+        )}
         <div className="px-5 pb-5">
           <div className="flex flex-wrap items-end justify-between gap-3 -mt-10 relative z-10 mb-3">
             <div className="relative shrink-0">
@@ -686,16 +1039,6 @@ export function ProfileView({
             <div className="flex flex-wrap items-center gap-2 pt-1 sm:pt-0">
               {isSelf ? (
                 <>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => (showAdminEdit ? setShowAdminEdit(false) : openAdminEditForm())}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      {showAdminEdit ? 'Tutup Edit' : 'Edit Profil'}
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={onToggleTheme}
@@ -723,7 +1066,7 @@ export function ProfileView({
                 </>
               ) : (
                 <>
-                  {isAdmin && (
+                  {canAdminEditTarget && (
                     <button
                       type="button"
                       onClick={() => (showAdminEdit ? setShowAdminEdit(false) : openAdminEditForm())}
@@ -731,6 +1074,16 @@ export function ProfileView({
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                       {showAdminEdit ? 'Tutup Edit' : 'Edit Profil'}
+                    </button>
+                  )}
+                  {canResetProfile && !confirmResetProfile && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetProfile(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-[#C62C90] dark:text-[#F095CE] hover:bg-[#C62C90]/10 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset Profil
                     </button>
                   )}
                   {isAdmin && activeProfile.claimStatus === 'unclaimed' && !confirmDeleteUnclaimed && (
@@ -749,12 +1102,41 @@ export function ProfileView({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold hover:opacity-95 cursor-pointer"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
-                    Kirim DM
+                    Kirim Pesan
                   </button>
                 </>
               )}
             </div>
           </div>
+
+          {confirmResetProfile && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#FDF0F8] dark:bg-[#C62C90]/15 border border-[#C62C90]/25 text-xs">
+              <span className="font-medium text-[#8C1D64] dark:text-[#F4A6D6]">
+                Reset profil <strong>{displayName}</strong>? Akun harus mendaftar atau mengklaim ulang dari awal.
+                {activeProfile.role === 'dosen' || activeProfile.role === 'staf'
+                  ? ' Data profil akan dikembalikan ke daftar siap diklaim.'
+                  : ' Kunci NIM mahasiswa ini akan dibuka kembali.'}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={() => setConfirmResetProfile(false)}
+                  className="px-2.5 py-1 rounded-lg font-medium cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={handleResetUserProfile}
+                  className="px-2.5 py-1 rounded-lg bg-[#C62C90] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {resetBusy ? 'Mereset...' : 'Ya, Reset'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {confirmDeleteUnclaimed && (
             <div className="mb-3 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#FDF0F8] dark:bg-[#C62C90]/15 border border-[#C62C90]/25 text-xs">
@@ -851,8 +1233,81 @@ export function ProfileView({
             </div>
           )}
 
-          {/* Admin inline Edit Profil form */}
-          {isAdmin && showAdminEdit && (
+          {/* Collapsible Profile Banner editor (dosen, mahasiswa, tendik) */}
+          {canEditProfileBanner && showProfileBannerEditor && (
+            <div className="mb-4 p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold">Ubah Banner Profil</span>
+                <button
+                  type="button"
+                  onClick={() => setShowProfileBannerEditor(false)}
+                  className="p-1 text-[#69708A] cursor-pointer"
+                  aria-label="Tutup editor banner"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={profileBannerFileRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleProfileBannerFileSelected}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={profileBannerBusy}
+                  onClick={() => profileBannerFileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  {profileBannerBusy ? 'Memproses...' : 'Pilih dari Galeri'}
+                </button>
+                {activeProfile.bannerUrl && (
+                  <button
+                    type="button"
+                    disabled={profileBannerBusy}
+                    onClick={() => saveBannerToProfile('')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-semibold text-[#C62C90] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus Banner
+                  </button>
+                )}
+              </div>
+              <form onSubmit={handleSaveProfileBannerLink} className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Link2 className="w-3.5 h-3.5 text-[#69708A] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="url"
+                    value={profileBannerLinkDraft}
+                    onChange={(e) => setProfileBannerLinkDraft(e.target.value)}
+                    placeholder="Atau tempel tautan banner https://..."
+                    className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={profileBannerBusy || !profileBannerLinkDraft.trim()}
+                  className="px-3 py-2 rounded-lg bg-[#3E4095] dark:bg-[#673A94] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  Simpan
+                </button>
+              </form>
+              <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                Rasio lanskap disarankan (sekitar 3:1). Gambar dari galeri otomatis dikompresi ringan di perangkat Anda.
+              </p>
+              {profileBannerMsg && (
+                <div className="text-xs font-medium text-[#3E4095] dark:text-[#A8ADF7]">
+                  {profileBannerMsg}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Admin inline Edit Profil form (dev-01 editing another non-admin user; role-locked fields) */}
+          {canAdminEditTarget && showAdminEdit && (
             <form
               onSubmit={handleSaveAdminEdit}
               className="mb-4 p-4 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-3"
@@ -860,7 +1315,7 @@ export function ProfileView({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-[#3E4095] dark:text-[#C7CCFF]">
                   <ShieldCheck className="w-4 h-4" />
-                  Edit Profil Civitas (Admin PDTI)
+                  Edit Profil Civitas ({DEV_DISPLAY_NAME})
                 </div>
                 <button
                   type="button"
@@ -895,7 +1350,7 @@ export function ProfileView({
                     onChange={(v) => {
                       const next = v as UserProfile['role'];
                       setEditRole(next);
-                      if (next !== 'staf' && editProdi === NON_PRODI_OPTION && next !== 'admin') {
+                      if (next !== 'staf' && editProdi === NON_PRODI_OPTION) {
                         setEditProdi(STUDY_PROGRAMS[0]);
                       }
                     }}
@@ -905,9 +1360,6 @@ export function ProfileView({
                       { value: 'mahasiswa', label: 'Mahasiswa' },
                       { value: 'dosen', label: 'Dosen' },
                       { value: 'staf', label: 'Staf / Tendik' },
-                      ...(activeProfile.role === 'admin'
-                        ? [{ value: 'admin', label: 'Admin Pangkalan Data' }]
-                        : []),
                     ]}
                   />
                 </label>
@@ -938,7 +1390,9 @@ export function ProfileView({
                     buttonClassName="bg-white dark:bg-[#151824] rounded-lg"
                     options={[
                       ...STUDY_PROGRAMS.map((prodi) => ({ value: prodi, label: prodi })),
-                      { value: NON_PRODI_OPTION, label: NON_PRODI_OPTION },
+                      ...(editRole === 'staf'
+                        ? [{ value: NON_PRODI_OPTION, label: NON_PRODI_OPTION }]
+                        : []),
                       ...(!STUDY_PROGRAMS.includes(editProdi as (typeof STUDY_PROGRAMS)[number]) &&
                       editProdi !== NON_PRODI_OPTION &&
                       editProdi
@@ -949,51 +1403,68 @@ export function ProfileView({
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="space-y-1">
-                  <div className="flex items-center justify-between">
+              {editRole === 'mahasiswa' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="space-y-1">
                     <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
-                      Jabatan / Unit Kerja
+                      Angkatan
                     </span>
-                    {editUnit && (
-                      <button
-                        type="button"
-                        onClick={() => setEditUnit('')}
-                        className="text-[11px] font-semibold text-[#C62C90] hover:underline cursor-pointer"
-                      >
-                        Kosongkan
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    list="edit-staff-units"
-                    type="text"
-                    maxLength={80}
-                    value={editUnit}
-                    onChange={(e) => setEditUnit(e.target.value)}
-                    placeholder="Contoh: Rektor, Ketua Prodi, Staf PDTI"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
-                  />
-                  <datalist id="edit-staff-units">
-                    {STAFF_UNIT_SUGGESTIONS.map((u) => (
-                      <option key={u} value={u} />
-                    ))}
-                  </datalist>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
-                    Angkatan (opsional)
-                  </span>
-                  <input
-                    type="text"
-                    maxLength={VALIDATION_LIMITS.batchYearMax}
-                    value={editBatch}
-                    onChange={(e) => setEditBatch(e.target.value)}
-                    placeholder="Contoh: 2024"
-                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
-                  />
-                </label>
-              </div>
+                    <input
+                      type="text"
+                      maxLength={VALIDATION_LIMITS.batchYearMax}
+                      value={editBatch}
+                      onChange={(e) => setEditBatch(e.target.value)}
+                      placeholder="Contoh: 2024"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
+                      Kelas
+                    </span>
+                    <SelectDropdown
+                      value={editClassGroup}
+                      onChange={setEditClassGroup}
+                      ariaLabel="Kelas"
+                      buttonClassName="bg-white dark:bg-[#151824] rounded-lg"
+                      options={CLASS_GROUPS.map((g) => ({ value: g, label: `Kelas ${g}` }))}
+                    />
+                  </label>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5">
+                  <label className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
+                        Jabatan / Unit Kerja
+                      </span>
+                      {editUnit && (
+                        <button
+                          type="button"
+                          onClick={() => setEditUnit('')}
+                          className="text-[11px] font-semibold text-[#C62C90] hover:underline cursor-pointer"
+                        >
+                          Kosongkan
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      list="edit-staff-units"
+                      type="text"
+                      maxLength={80}
+                      value={editUnit}
+                      onChange={(e) => setEditUnit(e.target.value)}
+                      placeholder="Contoh: Rektor, Ketua Prodi, Staf PDTI"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
+                    />
+                    <datalist id="edit-staff-units">
+                      {STAFF_UNIT_SUGGESTIONS.map((u) => (
+                        <option key={u} value={u} />
+                      ))}
+                    </datalist>
+                  </label>
+                </div>
+              )}
 
               <label className="block space-y-1">
                 <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA]">
@@ -1075,39 +1546,65 @@ export function ProfileView({
           <div className="space-y-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <h1 className="text-xl font-extrabold tracking-tight">{displayName}</h1>
-              {activeProfile.verificationStatus === 'verified' && (
+              {!isDevProfile && activeProfile.verificationStatus === 'verified' && (
                 <BadgeCheck className="w-4 h-4 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
               )}
             </div>
-            <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
-              {roleLabel(activeProfile.role)}
-              {activeProfile.studyProgram ? ` · ${activeProfile.studyProgram}` : ''}
-              {isSelf && activeProfile.nimNidn ? (
-                <>
-                  {' · '}
-                  {idLabel(activeProfile.role)}{' '}
-                  <span className="font-mono tabular-nums">{activeProfile.nimNidn}</span>
-                </>
-              ) : null}
-              {!isSelf && isAdmin && activeProfile.nimNidn ? (
-                <>
-                  {' · '}
-                  {idLabel(activeProfile.role)}{' '}
-                  <span className="font-mono tabular-nums">{activeProfile.nimNidn}</span>
-                </>
-              ) : null}
-              {activeProfile.batchYear ? ` · Angkatan ${activeProfile.batchYear}` : ''}
-            </div>
-            {(activeProfile.staffUnit || hasAdminAccess(activeProfile) || activeProfile.claimStatus === 'unclaimed') && (
-              <div className="text-xs font-medium text-[#673A94] dark:text-[#CFA6F7]">
-                {[
-                  activeProfile.staffUnit?.trim(),
-                  hasAdminAccess(activeProfile) ? 'Admin PDTI' : '',
-                  activeProfile.claimStatus === 'unclaimed' ? 'Belum diklaim pemilik akun' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </div>
+            {!isDevProfile && (
+              <>
+                <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
+                  {roleLabel(activeProfile.role)}
+                  {activeProfile.studyProgram ? ` · ${activeProfile.studyProgram}` : ''}
+                  {isSelf && activeProfile.nimNidn ? (
+                    <>
+                      {' · '}
+                      {idLabel(activeProfile.role)}{' '}
+                      <span className="font-mono tabular-nums">{activeProfile.nimNidn}</span>
+                    </>
+                  ) : null}
+                  {!isSelf && isAdmin && activeProfile.nimNidn ? (
+                    <>
+                      {' · '}
+                      {idLabel(activeProfile.role)}{' '}
+                      <span className="font-mono tabular-nums">{activeProfile.nimNidn}</span>
+                    </>
+                  ) : null}
+                  {activeProfile.role === 'mahasiswa' && activeProfile.batchYear
+                    ? ` · Angkatan ${activeProfile.batchYear}`
+                    : ''}
+                  {activeProfile.role === 'mahasiswa' && activeProfile.classGroup
+                    ? ` · Kelas ${activeProfile.classGroup}`
+                    : ''}
+                </div>
+                {(activeProfile.staffUnit || hasAdminAccess(activeProfile) || activeProfile.claimStatus === 'unclaimed') && (
+                  <div className="text-xs font-medium text-[#673A94] dark:text-[#CFA6F7]">
+                    {[
+                      activeProfile.staffUnit?.trim(),
+                      hasAdminAccess(activeProfile) ? 'Admin PDTI' : '',
+                      activeProfile.claimStatus === 'unclaimed' ? 'Belum diklaim pemilik akun' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                )}
+                {isSelf && activeProfile.role === 'mahasiswa' && (
+                  <div className="pt-1.5 flex items-center gap-2 max-w-[220px]">
+                    <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA] shrink-0">
+                      Kelas Anda:
+                    </span>
+                    <SelectDropdown
+                      value={currentUser.classGroup || 'A'}
+                      onChange={handleSaveStudentClassGroup}
+                      ariaLabel="Pilih Kelas Mahasiswa"
+                      buttonClassName="bg-[#F6F7FA] dark:bg-[#0F121D] rounded-lg py-1 text-xs"
+                      options={CLASS_GROUPS.map((g) => ({ value: g, label: `Kelas ${g}` }))}
+                    />
+                    {savingClassGroup && (
+                      <span className="text-[11px] text-[#69708A] shrink-0">Menyimpan...</span>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -1243,6 +1740,85 @@ export function ProfileView({
       {/* Admin Moderation Panel (self & admin only) */}
       {isSelf && isAdmin && section === 'admin' && (
         <div className="space-y-4">
+          {/* Baruga Hero Banner Image Editor (dev-01 only) */}
+          {onUpdateHeroBanner && (
+            <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ImageIcon className="w-4 h-4 mt-0.5 shrink-0 text-[#3E4095] dark:text-[#A8ADF7]" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold">Gambar Utama Baruga</div>
+                    <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
+                      Foto latar yang tampil di beranda publik dan layar masuk Baruga USY.
+                    </div>
+                  </div>
+                </div>
+                {heroBannerUrl && (
+                  <button
+                    type="button"
+                    disabled={bannerBusy}
+                    onClick={handleResetBanner}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-semibold text-[#585E75] dark:text-[#AEB4CC] hover:text-[#C62C90] disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Kembalikan Bawaan
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-xl overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] h-32 bg-[#0F121D]">
+                <img
+                  src={heroBannerUrl || HERO_CAMPUS_PHOTO}
+                  alt="Pratinjau banner Baruga USY"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={bannerFileRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleBannerFileSelected}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={bannerBusy}
+                  onClick={() => bannerFileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  {bannerBusy ? 'Memproses...' : 'Unggah Gambar'}
+                </button>
+                <form onSubmit={handleSaveBannerUrl} className="flex items-center gap-2 flex-1 min-w-[200px]">
+                  <div className="relative flex-1 min-w-0">
+                    <Link2 className="w-3.5 h-3.5 text-[#69708A] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="url"
+                      value={bannerUrlDraft}
+                      onChange={(e) => setBannerUrlDraft(e.target.value)}
+                      placeholder="Atau tempel tautan https://..."
+                      className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={bannerBusy || !bannerUrlDraft.trim()}
+                    className="px-3 py-2 rounded-lg bg-[#3E4095] dark:bg-[#673A94] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    Simpan
+                  </button>
+                </form>
+              </div>
+              {bannerMsg && (
+                <div className="text-xs font-medium text-[#3E4095] dark:text-[#A8ADF7]">
+                  {bannerMsg}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* One-click Demo Data Seeder / Cleaner */}
           <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1347,6 +1923,36 @@ export function ProfileView({
                       <UserPlus className="w-3.5 h-3.5" />
                       {showPreCreate ? 'Tutup' : 'Tambah Profil'}
                     </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111322] dark:text-[#F1F3FA]">
+                          Impor Database Dosen USY ({DEFAULT_USY_LECTURERS.length} Dosen)
+                        </div>
+                        <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                          Siapkan seluruh profil dosen (nama, prodi, jabatan, NUPTK, dan pasfoto) sekali klik tanpa menyimpan data sensitif.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={bulkLectBusy || missingLecturerPresets.length === 0}
+                        onClick={handleImportDefaultLecturers}
+                        className="px-3 py-1.5 rounded-lg bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {bulkLectBusy
+                          ? 'Mengimpor...'
+                          : missingLecturerPresets.length === 0
+                          ? 'Semua Sudah Diimpor'
+                          : `Impor ${missingLecturerPresets.length} Profil Dosen`}
+                      </button>
+                    </div>
+                    {bulkLectMsg && (
+                      <div className="text-xs font-medium text-[#3E4095] dark:text-[#A8ADF7]">
+                        {bulkLectMsg}
+                      </div>
+                    )}
                   </div>
 
                   {preMsg && (
@@ -1477,49 +2083,68 @@ export function ProfileView({
                   )}
 
                   {unclaimedStaff.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2]">
-                        Menunggu Diklaim ({unclaimedStaff.length})
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2]">
+                          Menunggu Diklaim ({unclaimedStaff.length})
+                        </div>
+                        {unclaimedStaff.length > 5 && (
+                          <input
+                            type="search"
+                            value={unclaimedQuery}
+                            onChange={(e) => setUnclaimedQuery(e.target.value)}
+                            placeholder="Cari nama, prodi, NUPTK..."
+                            className="px-2.5 py-1 text-[11px] rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] w-48 focus:outline-none focus:ring-1 focus:ring-[#673A94]/40"
+                          />
+                        )}
                       </div>
-                      {unclaimedStaff.map((u) => (
-                        <div
-                          key={u.uid}
-                          className="p-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] flex items-center justify-between gap-2"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onOpenProfile(u.uid, u.displayName)}
-                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                          >
-                            <UserAvatar name={u.displayName} role={u.role} photoUrl={u.photoUrl} className="w-8 h-8" />
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold truncate">{u.displayName}</div>
-                              <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
-                                {roleLabel(u.role)} &middot; <span className="font-mono">{u.nimNidn}</span>
-                                {u.studyProgram ? ` · ${u.studyProgram}` : ''}
+                      <div className="space-y-1.5 max-h-80 overflow-y-auto pr-1 custom-scrollbar">
+                        {filteredUnclaimedStaff.length === 0 ? (
+                          <div className="text-xs text-[#69708A] py-3 text-center">
+                            Tidak ada profil yang cocok.
+                          </div>
+                        ) : (
+                          filteredUnclaimedStaff.map((u) => (
+                            <div
+                              key={u.uid}
+                              className="p-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] flex items-center justify-between gap-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onOpenProfile(u.uid, u.displayName)}
+                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                              >
+                                <UserAvatar name={u.displayName} role={u.role} photoUrl={u.photoUrl} className="w-8 h-8" />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold truncate">{u.displayName}</div>
+                                  <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                                    {roleLabel(u.role)} &middot; <span className="font-mono">{u.nimNidn}</span>
+                                    {u.studyProgram ? ` · ${u.studyProgram}` : ''}
+                                  </div>
+                                </div>
+                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProfile(u.uid, u.displayName, true)}
+                                  title="Edit profil"
+                                  className="p-1.5 text-[#3E4095] dark:text-[#C7CCFF] hover:bg-[#3E4095]/10 rounded-lg cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteUnclaimed(u.uid)}
+                                  title="Hapus profil"
+                                  className="p-1.5 text-[#69708A] hover:text-[#C62C90] rounded-lg cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
                             </div>
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => onOpenProfile(u.uid, u.displayName, true)}
-                              title="Edit profil"
-                              className="p-1.5 text-[#3E4095] dark:text-[#C7CCFF] hover:bg-[#3E4095]/10 rounded-lg cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteUnclaimed(u.uid)}
-                              title="Hapus profil"
-                              className="p-1.5 text-[#69708A] hover:text-[#C62C90] rounded-lg cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                          ))
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1556,11 +2181,29 @@ export function ProfileView({
                                   {[u.staffUnit?.trim(), u.faculty?.trim()].filter(Boolean).join(' · ')}
                                 </div>
                               )}
-                              {claimedTarget && (
-                                <div className="text-xs font-semibold text-[#673A94] dark:text-[#CFA6F7] mt-0.5">
-                                  Meminta klaim profil: {claimedTarget.displayName}
-                                </div>
-                              )}
+                              {claimedTarget && (() => {
+                                const idMatches =
+                                  claimedTarget.nimNidn.trim().toLowerCase() ===
+                                  u.nimNidn.trim().toLowerCase();
+                                return (
+                                  <div className="mt-1 space-y-0.5">
+                                    <div className="text-xs font-semibold text-[#673A94] dark:text-[#CFA6F7]">
+                                      Meminta klaim profil: {claimedTarget.displayName}
+                                    </div>
+                                    <div
+                                      className={`text-[11px] font-semibold ${
+                                        idMatches
+                                          ? 'text-[#1D7A58] dark:text-[#7CD7B3]'
+                                          : 'text-[#C62C90] dark:text-[#F095CE]'
+                                      }`}
+                                    >
+                                      {idMatches
+                                        ? 'NUPTK/ID cocok dengan data kampus'
+                                        : `NUPTK/ID tidak cocok (data: ${claimedTarget.nimNidn})`}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
@@ -1599,7 +2242,7 @@ export function ProfileView({
                         Laman Resmi Default USY (Siap Serah Terima)
                       </div>
                       <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
-                        Buat otomatis Rektorat USY, PDTI USY, BEM USY, dan 8 HMJ Prodi sekaligus.
+                        Buat otomatis 14 Laman resmi: Rektorat, 5 Lembaga/Pusat, dan 8 Prodi sekaligus.
                       </div>
                     </div>
                     <button
@@ -1690,24 +2333,70 @@ export function ProfileView({
                             key={pg.id}
                             className="p-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] flex items-center justify-between gap-2"
                           >
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold flex items-center gap-1 truncate">
-                                <span className="truncate">{pg.name}</span>
-                                {pg.isOfficial && (
-                                  <BadgeCheck className="w-3.5 h-3.5 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
-                                )}
-                              </div>
-                              <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
-                                {pg.category} &middot; {count > 0 ? `${count} pengelola` : 'Belum ada pengelola'}
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <PageAvatar
+                                name={pg.name}
+                                accent={pg.accent}
+                                photoUrl={pg.photoUrl}
+                                className="w-8 h-8"
+                                roundedClassName="rounded-lg"
+                                textClassName="text-[11px]"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold flex items-center gap-1 truncate">
+                                  <span className="truncate">{pg.name}</span>
+                                  {pg.isOfficial && (
+                                    <BadgeCheck className="w-3.5 h-3.5 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
+                                  )}
+                                  {pg.managersOnly && (
+                                    <Lock
+                                      className="w-3 h-3 text-[#673A94] dark:text-[#CFA6F7] shrink-0"
+                                      aria-label="Hanya pengelola"
+                                    />
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                                  {pg.category} &middot; {pg.managersOnly ? 'Hanya pengelola' : 'Terbuka'} &middot; {count > 0 ? `${count} pengelola` : 'Menunggu diklaim pengelola'}
+                                </div>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => onOpenPage(pg.id)}
-                              className="px-3 py-1.5 rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] text-xs font-semibold shrink-0 cursor-pointer"
-                            >
-                              Atur
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onOpenPage(pg.id)}
+                                className="px-3 py-1.5 rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] text-xs font-semibold shrink-0 cursor-pointer"
+                              >
+                                Atur
+                              </button>
+                              {confirmDeletePageId === pg.id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAdminDeletePage(pg.id)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#C62C90] text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePageId(null)}
+                                    className="px-2 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-medium cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePageId(pg.id)}
+                                  title="Hapus Laman"
+                                  aria-label={`Hapus Laman ${pg.name}`}
+                                  className="p-1.5 rounded-lg text-[#69708A] hover:text-[#C62C90] hover:bg-[#C62C90]/10 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -1772,56 +2461,62 @@ export function ProfileView({
               Belum ada civitas terverifikasi lainnya.
             </div>
           ) : (
-            verifiedDirectory.map((member) => (
-              <div key={member.uid} className="p-4 flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => onOpenProfile(member.uid, member.displayName)}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-left hover:opacity-85 transition-opacity cursor-pointer"
-                >
-                  <UserAvatar
-                    name={member.displayName}
-                    role={member.role}
-                    photoUrl={member.photoUrl}
-                    className="w-10 h-10"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold truncate hover:text-[#3E4095] dark:hover:text-[#A8ADF7]">
-                      {member.displayName}
+            verifiedDirectory.map((member) => {
+              const memberIsDev = member.role === 'admin';
+              const memberName = memberIsDev ? DEV_DISPLAY_NAME : member.displayName;
+              return (
+                <div key={member.uid} className="p-4 flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenProfile(member.uid, memberName)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left hover:opacity-85 transition-opacity cursor-pointer"
+                  >
+                    <UserAvatar
+                      name={memberName}
+                      role={member.role}
+                      photoUrl={member.photoUrl}
+                      className="w-10 h-10"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold truncate hover:text-[#3E4095] dark:hover:text-[#A8ADF7]">
+                        {memberName}
+                      </div>
+                      {!memberIsDev && (
+                        <div className="text-xs text-[#69708A] dark:text-[#8F96B2] truncate">
+                          {roleLabel(member.role)}
+                          {member.studyProgram ? ` · ${member.studyProgram}` : ''}
+                          {member.staffUnit ? ` · ${member.staffUnit}` : ''}
+                          {member.claimStatus === 'unclaimed' ? ' · Belum diklaim' : ''}
+                        </div>
+                      )}
                     </div>
-                    <div className="text-xs text-[#69708A] dark:text-[#8F96B2] truncate">
-                      {roleLabel(member.role)}
-                      {member.studyProgram ? ` · ${member.studyProgram}` : ''}
-                      {member.staffUnit ? ` · ${member.staffUnit}` : ''}
-                      {member.claimStatus === 'unclaimed' ? ' · Belum diklaim' : ''}
-                    </div>
+                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isAdmin && !memberIsDev && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfile(member.uid, memberName, true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-[#3E4095] dark:text-[#D5B8FF] text-xs font-semibold cursor-pointer"
+                        title="Edit profil"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Edit
+                      </button>
+                    )}
+                    {member.uid !== currentUser.uid && (
+                      <button
+                        type="button"
+                        onClick={() => onStartDm(member.uid, memberName)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] text-xs font-semibold cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Pesan
+                      </button>
+                    )}
                   </div>
-                </button>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenProfile(member.uid, member.displayName, true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-[#3E4095] dark:text-[#D5B8FF] text-xs font-semibold cursor-pointer"
-                      title="Edit profil"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Edit
-                    </button>
-                  )}
-                  {member.uid !== currentUser.uid && (
-                    <button
-                      type="button"
-                      onClick={() => onStartDm(member.uid, member.displayName)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] text-xs font-semibold cursor-pointer"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      DM
-                    </button>
-                  )}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -1844,9 +2539,12 @@ export function ProfileView({
                 post={post}
                 currentUser={currentUser}
                 allUsers={allUsers}
+                pages={allPages}
                 isLiked={likedPostIds.has(post.id)}
+                userReaction={userReactions?.[post.id]}
                 isBookmarked={bookmarkedPostIds.has(post.id)}
                 onToggleLike={onToggleLike}
+                onReact={onReact}
                 onToggleBookmark={onToggleBookmark}
                 onDeleted={onPostDeleted}
                 onUpdated={onPostUpdated}

@@ -23,29 +23,45 @@ import {
   MoreVertical,
   Pin,
   Send,
+  SmilePlus,
   Trash2,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatRelativeTime,
+  getSafeHostname,
   hasAdminAccess,
   isUserOnline,
   LOGO_PDTI,
   makeSafeId,
-  roleLabel,
+  REACTION_EMOJIS,
+  timelineIdentity,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { CommentItem, PostItem, UserPresence, UserProfile } from '../types';
+import { dispatchNotifications, resolveAndSendMentionNotifications } from '../lib/notifications';
+import {
+  CampusPage,
+  CommentItem,
+  PostItem,
+  ReactionEmoji,
+  UserPresence,
+  UserProfile,
+} from '../types';
+import { MentionPopover, RichTextWithMentionsAndLinks } from './MentionTools';
+import { PageAvatar } from './PageAvatar';
 import { UserAvatar } from './UserAvatar';
 
 interface PostCardProps {
   post: PostItem;
   currentUser: UserProfile | null;
   allUsers?: UserProfile[];
+  pages?: CampusPage[];
   presenceMap?: Record<string, UserPresence>;
   isLiked: boolean;
+  userReaction?: ReactionEmoji | null;
   isBookmarked: boolean;
   onToggleLike: (post: PostItem) => Promise<void>;
+  onReact?: (post: PostItem, emoji: ReactionEmoji) => Promise<void>;
   onToggleBookmark: (post: PostItem) => Promise<void>;
   onDeleted: (postId: string) => void;
   onUpdated: (postId: string, patch: Partial<PostItem>) => void;
@@ -61,10 +77,13 @@ export function PostCard({
   post,
   currentUser,
   allUsers,
+  pages,
   presenceMap,
   isLiked,
+  userReaction,
   isBookmarked,
   onToggleLike,
+  onReact,
   onToggleBookmark,
   onDeleted,
   onUpdated,
@@ -74,6 +93,7 @@ export function PostCard({
   onRequireAuth,
 }: PostCardProps) {
   const isAdmin = hasAdminAccess(currentUser);
+  const [showReactionPicker, setShowReactionPicker] = useState(false);
   const isOwner = Boolean(currentUser && currentUser.uid === post.authorId);
   const isUnitPost = Boolean(post.postedAs === 'unit' && post.postedAsLabel?.trim());
   const isPdtiUnit = Boolean(isUnitPost && post.postedAsLabel?.toLowerCase().includes('pdti'));
@@ -189,6 +209,30 @@ export function PostCard({
       onUpdated(post.id, { commentCount: post.commentCount + 1 });
       setCommentText('');
       setReplyTarget(null);
+
+      // Dispatch comment notification to post author + any @mentions
+      const snippet = clean.slice(0, 180);
+      if (post.authorId !== currentUser.uid) {
+        dispatchNotifications({
+          recipientIds: [post.authorId],
+          sender: currentUser,
+          type: 'comment',
+          title: `${currentUser.displayName} mengomentari kiriman Anda`,
+          body: snippet,
+          targetType: 'post',
+          targetId: post.id,
+        }).catch(() => {});
+      }
+      if (allUsers && allUsers.length > 0) {
+        resolveAndSendMentionNotifications({
+          text: clean,
+          sender: currentUser,
+          allUsers,
+          targetType: 'post',
+          targetId: post.id,
+          contextTitle: 'di komentar kiriman',
+        }).catch(() => {});
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `posts/${post.id}/comments`);
     } finally {
@@ -287,10 +331,36 @@ export function PostCard({
 
   const authorProfile = allUsers?.find((u) => u.uid === post.authorId);
   const authorPhotoUrl = authorProfile?.photoUrl || '';
-  const authorProgramLabel = post.authorStudyProgram || post.authorFaculty || '';
+  const authorIdentity = timelineIdentity({
+    role: authorProfile?.role || post.authorRole,
+    studyProgram: authorProfile?.studyProgram || post.authorStudyProgram,
+    faculty: authorProfile?.faculty || post.authorFaculty,
+    staffUnit: authorProfile?.staffUnit,
+  });
+  const linkedPage =
+    post.pageId && pages ? pages.find((p) => p.id === post.pageId) : undefined;
+  const isPostedAsPage = Boolean(
+    isUnitPost && linkedPage && post.postedAsLabel === linkedPage.name
+  );
+  const pageLogoUrl = isPostedAsPage ? linkedPage?.photoUrl || '' : '';
   const authorOnline = Boolean(
     !isUnitPost && presenceMap && isUserOnline(presenceMap[post.authorId])
   );
+  const handleAuthorClick = () => {
+    if (!currentUser || onRequireAuth) {
+      onRequireAuth?.('melihat profil civitas');
+      return;
+    }
+    if (isPostedAsPage && linkedPage && onOpenPage) {
+      onOpenPage(linkedPage.id);
+      return;
+    }
+    if (onOpenProfile) {
+      onOpenProfile(post.authorId, post.authorName);
+    } else if (onStartDm && post.authorId !== currentUser.uid) {
+      onStartDm(post.authorId, post.authorName);
+    }
+  };
 
   return (
     <article className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-3.5 sm:p-5 space-y-3 transition-colors">
@@ -304,39 +374,50 @@ export function PostCard({
       {/* Responsive 2-line author header: full width on mobile, compact menu frees ~70px */}
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2.5 sm:gap-3 flex-1 min-w-0">
-          {isPdtiUnit ? (
+          {pageLogoUrl && linkedPage ? (
             <button
               type="button"
-              onClick={() => {
-                if (!currentUser || onRequireAuth) {
-                  onRequireAuth?.('melihat profil civitas');
-                  return;
-                }
-                if (onOpenProfile) {
-                  onOpenProfile(post.authorId, post.authorName);
-                } else if (onStartDm && post.authorId !== currentUser.uid) {
-                  onStartDm(post.authorId, post.authorName);
-                }
-              }}
-              title={`Lihat profil ${post.authorName}`}
+              onClick={handleAuthorClick}
+              title={`Buka Laman ${linkedPage.name}`}
+              className="rounded-full shrink-0 cursor-pointer hover:opacity-90 transition-opacity mt-0.5"
+            >
+              <PageAvatar
+                name={linkedPage.name}
+                accent={linkedPage.accent}
+                photoUrl={pageLogoUrl}
+                roundedClassName="rounded-full"
+                className="w-9 h-9 sm:w-10 sm:h-10"
+                textClassName="text-xs"
+              />
+            </button>
+          ) : isPdtiUnit ? (
+            <button
+              type="button"
+              onClick={handleAuthorClick}
+              title={isPostedAsPage && linkedPage ? `Buka Laman ${linkedPage.name}` : `Lihat profil ${post.authorName}`}
               className="w-9 h-9 sm:w-10 sm:h-10 rounded-full shrink-0 flex items-center justify-center bg-white dark:bg-[#1E2233] border border-[#E4E7F0] dark:border-[#2C3247] p-1.5 hover:border-[#673A94]/50 transition-colors cursor-pointer mt-0.5"
             >
               <img src={LOGO_PDTI} alt={post.postedAsLabel} className="w-full h-full object-contain" />
             </button>
+          ) : isPostedAsPage && linkedPage ? (
+            <button
+              type="button"
+              onClick={handleAuthorClick}
+              title={`Buka Laman ${linkedPage.name}`}
+              className="rounded-full shrink-0 cursor-pointer hover:opacity-90 transition-opacity mt-0.5"
+            >
+              <PageAvatar
+                name={linkedPage.name}
+                accent={linkedPage.accent}
+                roundedClassName="rounded-full"
+                className="w-9 h-9 sm:w-10 sm:h-10"
+                textClassName="text-xs"
+              />
+            </button>
           ) : (
             <button
               type="button"
-              onClick={() => {
-                if (!currentUser || onRequireAuth) {
-                  onRequireAuth?.('melihat profil civitas');
-                  return;
-                }
-                if (onOpenProfile) {
-                  onOpenProfile(post.authorId, post.authorName);
-                } else if (onStartDm && post.authorId !== currentUser.uid) {
-                  onStartDm(post.authorId, post.authorName);
-                }
-              }}
+              onClick={handleAuthorClick}
               className="rounded-full shrink-0 cursor-pointer hover:opacity-90 transition-opacity mt-0.5"
               title={`Lihat profil ${post.authorName}`}
             >
@@ -356,13 +437,7 @@ export function PostCard({
             <div className="flex items-baseline gap-x-1.5 min-w-0">
               <button
                 type="button"
-                onClick={() => {
-                  if (!currentUser || onRequireAuth) {
-                    onRequireAuth?.('melihat profil civitas');
-                    return;
-                  }
-                  onOpenProfile?.(post.authorId, post.authorName);
-                }}
+                onClick={handleAuthorClick}
                 className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline truncate cursor-pointer text-left"
               >
                 {isUnitPost ? post.postedAsLabel : post.authorName}
@@ -375,7 +450,7 @@ export function PostCard({
             {/* Line 2: Role + Prodi / "oleh <Nama>" + Category (wraps naturally, never clips "oleh ...") */}
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug text-[#69708A] dark:text-[#8F96B2]">
               <span className="font-medium text-[#3E4095] dark:text-[#A8ADF7]">
-                {isUnitPost ? 'Unit Resmi' : roleLabel(post.authorRole)}
+                {isUnitPost ? 'Unit Resmi' : authorIdentity.primary}
               </span>
               {isUnitPost ? (
                 <>
@@ -398,10 +473,10 @@ export function PostCard({
                   </span>
                 </>
               ) : (
-                authorProgramLabel && (
+                authorIdentity.secondary && (
                   <>
                     <span aria-hidden="true">&middot;</span>
-                    <span>{authorProgramLabel}</span>
+                    <span>{authorIdentity.secondary}</span>
                   </>
                 )
               )}
@@ -562,10 +637,14 @@ export function PostCard({
         </div>
       )}
 
-      {/* Content with Read More ("Selengkapnya") toggle */}
+      {/* Content with Read More ("Selengkapnya"), safe links & clickable @mentions */}
       <div className="space-y-1.5">
         <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words text-[#1C2035] dark:text-[#E5E8F5]">
-          {displayedContent}
+          <RichTextWithMentionsAndLinks
+            text={displayedContent}
+            users={allUsers}
+            onOpenProfile={currentUser ? onOpenProfile : undefined}
+          />
         </p>
         {isLongContent && (
           <button
@@ -578,7 +657,7 @@ export function PostCard({
         )}
       </div>
 
-      {/* Optional external link (free, zero Storage cost) */}
+      {/* Optional external link (free, zero Storage cost, domain-labeled) */}
       {post.linkUrl && (
         <a
           href={post.linkUrl}
@@ -586,11 +665,13 @@ export function PostCard({
           rel="noopener noreferrer"
           className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] hover:border-[#673A94]/40 transition-colors"
         >
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-[#3E4095] dark:text-[#A8ADF7] truncate">
-              {post.linkTitle || 'Tautan Lampiran'}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-[#69708A] dark:text-[#8F96B2]">
+              Tautan luar &middot; {getSafeHostname(post.linkUrl) || 'situs eksternal'}
             </div>
-            <div className="text-xs text-[#69708A] dark:text-[#8F96B2] truncate">{post.linkUrl}</div>
+            <div className="text-sm font-semibold text-[#3E4095] dark:text-[#A8ADF7] truncate">
+              {post.linkTitle || 'Buka Tautan Lampiran'}
+            </div>
           </div>
           <ExternalLink className="w-4 h-4 shrink-0 text-[#69708A] dark:text-[#8F96B2]" />
         </a>
@@ -632,27 +713,106 @@ export function PostCard({
         </form>
       )}
 
-      {/* Actions */}
-      <div className="flex items-center justify-between pt-2 border-t border-[#EFF1F6] dark:border-[#212638]">
-        <div className="flex items-center gap-1 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (!currentUser || onRequireAuth) {
-                onRequireAuth?.('menyukai kiriman ini');
-                return;
-              }
-              onToggleLike(post);
-            }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              isLiked
-                ? 'text-[#C62C90] dark:text-[#F095CE] bg-[#C62C90]/10'
-                : 'text-[#585E75] dark:text-[#A4AAC2] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
-            }`}
-          >
-            <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
-            <span className="tabular-nums">{post.likeCount}</span>
-          </button>
+      {/* Actions: Multi-emoji reactions + Comments + Bookmark */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EFF1F6] dark:border-[#212638]">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+          {onReact ? (
+            <div className="relative flex flex-wrap items-center gap-1">
+              {REACTION_EMOJIS.filter(
+                (emoji) => (post.reactionCounts?.[emoji] || 0) > 0 || userReaction === emoji
+              ).map((emoji) => {
+                const count = post.reactionCounts?.[emoji] || 0;
+                const active = userReaction === emoji;
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      if (!currentUser || onRequireAuth) {
+                        onRequireAuth?.('memberi reaksi pada kiriman ini');
+                        return;
+                      }
+                      onReact(post, emoji);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#673A94]/14 dark:bg-[#673A94]/30 text-[#4B2770] dark:text-[#E8CFFF] ring-1 ring-[#673A94]/30'
+                        : 'bg-[#F3F4F9] dark:bg-[#1D2132] text-[#454B63] dark:text-[#C7CCE0] hover:bg-[#E8EBF5] dark:hover:bg-[#262B40]'
+                    }`}
+                  >
+                    <span className="text-sm leading-none">{emoji}</span>
+                    {count > 0 && <span className="tabular-nums text-[11px]">{count}</span>}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentUser || onRequireAuth) {
+                    onRequireAuth?.('memberi reaksi pada kiriman ini');
+                    return;
+                  }
+                  setShowReactionPicker((v) => !v);
+                }}
+                aria-label="Pilih reaksi emoji"
+                title="Beri reaksi"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-[#585E75] dark:text-[#A4AAC2] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] transition-colors cursor-pointer"
+              >
+                <SmilePlus className="w-4 h-4" />
+                {!userReaction && Object.values(post.reactionCounts || {}).every((n) => !n) && (
+                  <span className="tabular-nums">{post.likeCount > 0 ? post.likeCount : 'Reaksi'}</span>
+                )}
+              </button>
+
+              {showReactionPicker && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Tutup pilihan reaksi"
+                    onClick={() => setShowReactionPicker(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                  />
+                  <div className="absolute left-0 bottom-full mb-1.5 z-30 flex items-center gap-1 px-2 py-1.5 rounded-2xl border border-[#DCE0EC] dark:border-[#2E344A] bg-white dark:bg-[#171B29] shadow-lg shadow-[#111322]/15 dark:shadow-black/50">
+                    {REACTION_EMOJIS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          setShowReactionPicker(false);
+                          onReact(post, emoji);
+                        }}
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center text-lg transition-transform hover:scale-125 cursor-pointer ${
+                          userReaction === emoji ? 'bg-[#673A94]/18' : 'hover:bg-[#F2F3F9] dark:hover:bg-[#23283B]'
+                        }`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentUser || onRequireAuth) {
+                  onRequireAuth?.('menyukai kiriman ini');
+                  return;
+                }
+                onToggleLike(post);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                isLiked
+                  ? 'text-[#C62C90] dark:text-[#F095CE] bg-[#C62C90]/10'
+                  : 'text-[#585E75] dark:text-[#A4AAC2] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
+              }`}
+            >
+              <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
+              <span className="tabular-nums">{post.likeCount}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -702,10 +862,17 @@ export function PostCard({
             <div className="space-y-3">
               {rootComments.map((comment) => {
                 const replies = repliesByParent.get(comment.id) || [];
+                const commentProfile = allUsers?.find((u) => u.uid === comment.authorId);
+                const commentBadge = timelineIdentity({
+                  role: commentProfile?.role || comment.authorRole,
+                  staffUnit: commentProfile?.staffUnit,
+                }).primary;
                 return (
                   <div key={comment.id} className="space-y-2">
                     <CommentRow
                       comment={comment}
+                      authorBadge={commentBadge}
+                      users={allUsers}
                       canDelete={Boolean(currentUser && (isAdmin || comment.authorId === currentUser.uid))}
                       onReply={() => startReply(comment.id, comment.authorName)}
                       onDelete={() => handleDeleteComment(comment)}
@@ -713,17 +880,26 @@ export function PostCard({
                     />
                     {replies.length > 0 && (
                       <div className="pl-7 space-y-2">
-                        {replies.map((reply) => (
-                          <CommentRow
-                            key={reply.id}
-                            comment={reply}
-                            isReply
-                            canDelete={Boolean(currentUser && (isAdmin || reply.authorId === currentUser.uid))}
-                            onReply={() => startReply(comment.id, reply.authorName)}
-                            onDelete={() => handleDeleteComment(reply)}
-                            onOpenProfile={onOpenProfile}
-                          />
-                        ))}
+                        {replies.map((reply) => {
+                          const replyProfile = allUsers?.find((u) => u.uid === reply.authorId);
+                          const replyBadge = timelineIdentity({
+                            role: replyProfile?.role || reply.authorRole,
+                            staffUnit: replyProfile?.staffUnit,
+                          }).primary;
+                          return (
+                            <CommentRow
+                              key={reply.id}
+                              comment={reply}
+                              authorBadge={replyBadge}
+                              users={allUsers}
+                              isReply
+                              canDelete={Boolean(currentUser && (isAdmin || reply.authorId === currentUser.uid))}
+                              onReply={() => startReply(comment.id, reply.authorName)}
+                              onDelete={() => handleDeleteComment(reply)}
+                              onOpenProfile={onOpenProfile}
+                            />
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -748,7 +924,16 @@ export function PostCard({
                 </button>
               </div>
             )}
-            <div className="flex items-center gap-2">
+            <div className="relative flex items-center gap-2">
+              {currentUser && allUsers && allUsers.length > 0 && (
+                <MentionPopover
+                  text={commentText}
+                  currentUser={currentUser}
+                  users={allUsers}
+                  position="above"
+                  onSelect={setCommentText}
+                />
+              )}
               <input
                 ref={commentInputRef}
                 type="text"
@@ -756,7 +941,7 @@ export function PostCard({
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
                 placeholder={
-                  replyTarget ? `Balas ${replyTarget.replyToName}...` : 'Tulis komentar...'
+                  replyTarget ? `Balas ${replyTarget.replyToName}...` : 'Tulis komentar (ketik @ untuk tag)...'
                 }
                 className="flex-1 min-w-0 px-3.5 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40"
               />
@@ -778,6 +963,8 @@ export function PostCard({
 
 function CommentRow({
   comment,
+  authorBadge,
+  users,
   isReply,
   canDelete,
   onReply,
@@ -785,6 +972,8 @@ function CommentRow({
   onOpenProfile,
 }: {
   comment: CommentItem;
+  authorBadge: string;
+  users?: UserProfile[];
   isReply?: boolean;
   canDelete: boolean;
   onReply: () => void;
@@ -803,7 +992,7 @@ function CommentRow({
             {comment.authorName}
           </button>
           <span className="text-[#69708A] dark:text-[#8F96B2]">&middot;</span>
-          <span className="text-[#3E4095] dark:text-[#A8ADF7]">{roleLabel(comment.authorRole)}</span>
+          <span className="text-[#3E4095] dark:text-[#A8ADF7]">{authorBadge}</span>
           <span className="text-[#69708A] dark:text-[#8F96B2]">&middot;</span>
           <span className="text-[#69708A] dark:text-[#8F96B2] tabular-nums">
             {formatRelativeTime(comment.createdAt)}
@@ -826,7 +1015,11 @@ function CommentRow({
             @{comment.replyToName}
           </span>
         )}
-        {comment.content}
+        <RichTextWithMentionsAndLinks
+          text={comment.content}
+          users={users}
+          onOpenProfile={onOpenProfile}
+        />
       </p>
       <button
         type="button"

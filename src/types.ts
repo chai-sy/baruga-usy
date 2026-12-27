@@ -13,8 +13,10 @@ export interface UserProfile {
   isAdmin?: boolean;
   nimNidn: string;
   batchYear: string;
+  classGroup?: string;
   bio: string;
   photoUrl?: string;
+  bannerUrl?: string;
   verificationStatus: VerificationStatus;
   claimStatus?: 'unclaimed' | 'claimed';
   claimedProfileId?: string;
@@ -51,6 +53,9 @@ export interface CampusPage {
   followerCount: number;
   postCount: number;
   accent: PageAccent;
+  photoUrl?: string;
+  bannerUrl?: string;
+  managersOnly?: boolean;
   managerIds?: string[];
   rejectionReason?: string;
   createdAt?: Timestamp | null;
@@ -64,6 +69,8 @@ export type PostCategory =
   | 'Tanya Tugas'
   | 'Beasiswa'
   | 'Lost & Found';
+
+export type ReactionEmoji = '👍' | '❤️' | '😂' | '😮' | '🙏' | '🎉';
 
 export interface PostItem {
   id: string;
@@ -82,8 +89,10 @@ export interface PostItem {
   pageName: string;
   isPinned: boolean;
   likeCount: number;
+  reactionCounts?: Record<string, number>;
   commentCount: number;
   status: 'active' | 'hidden';
+  expiresAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -134,6 +143,30 @@ export interface ChatMessage {
   createdAt?: Timestamp | null;
 }
 
+export type NotificationType =
+  | 'mention'
+  | 'reaction'
+  | 'comment'
+  | 'page_broadcast'
+  | 'campus_broadcast'
+  | 'class_schedule'
+  | 'system';
+
+export interface NotificationItem {
+  id: string;
+  recipientId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  type: NotificationType;
+  title: string;
+  body: string;
+  targetType: 'post' | 'chat' | 'page' | 'academic' | 'profile' | '';
+  targetId: string;
+  read: boolean;
+  createdAt?: Timestamp | null;
+}
+
 export interface ReportItem {
   id: string;
   reporterId: string;
@@ -158,7 +191,29 @@ export interface TimetableEntry {
   startTime: string;
   endTime: string;
   credits: number;
-  color: 'indigo' | 'violet' | 'magenta' | 'emerald' | 'amber' | 'sky';
+  color: PageAccent;
+  studyProgram?: string;
+  batchYear?: string;
+  classGroup?: string;
+  isShared?: boolean;
+}
+
+export interface SharedCourseSchedule {
+  id: string;
+  courseName: string;
+  lecturerId: string;
+  lecturerName: string;
+  studyProgram: string;
+  batchYear: string;
+  classGroup: string;
+  room: string;
+  day: 'Senin' | 'Selasa' | 'Rabu' | 'Kamis' | 'Jumat' | 'Sabtu';
+  startTime: string;
+  endTime: string;
+  credits: number;
+  color: PageAccent;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface GpaCourseEntry {
@@ -176,4 +231,14 @@ export interface AcademicDataDoc {
   updatedAt?: Timestamp | null;
 }
 
-export type AppTab = 'beranda' | 'akademik' | 'page' | 'pesan' | 'profil';
+export type ClassReminderMode = 'off' | '24h' | '6h' | '1h' | '30m' | 'custom_time';
+
+export interface ClassReminderPreference {
+  mode: ClassReminderMode;
+  /** Used when mode === 'custom_time', format 'HH:MM' on the day before the class */
+  specificTime: string;
+  /** Optional custom minutes before class if needed */
+  minutesBefore?: number;
+}
+
+export type AppTab = 'beranda' | 'notifikasi' | 'akademik' | 'page' | 'pesan' | 'profil';

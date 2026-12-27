@@ -1,17 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  deleteDoc,
   doc,
   increment,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
   BadgeCheck,
+  Camera,
   Clock3,
   Edit3,
+  Image as ImageIcon,
+  Link2,
+  Lock,
   Plus,
   Send,
   ShieldCheck,
@@ -25,24 +31,37 @@ import {
   ACCENT_SWATCHES,
   hasAdminAccess,
   isPageManager,
+  isPostExpired,
   makeSafeId,
   PAGE_CATEGORIES,
   POST_CATEGORIES,
+  POST_LIFETIME_DAYS,
+  POST_LIFETIME_MS,
   roleLabel,
   sanitizeUrl,
   slugifyHandle,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import { resolveAndSendMentionNotifications } from '../lib/notifications';
 import {
   CampusPage,
   PageAccent,
   PageCategory,
   PostCategory,
   PostItem,
+  ReactionEmoji,
   UserPresence,
   UserProfile,
 } from '../types';
+import {
+  compressAvatarFile,
+  compressBannerFile,
+  sanitizeAvatarUrl,
+  sanitizeBannerUrl,
+} from '../lib/imageUtils';
+import { MentionPopover } from './MentionTools';
 import { PostCard } from './PostCard';
+import { PageAvatar } from './PageAvatar';
 import { UserAvatar } from './UserAvatar';
 import { SelectDropdown } from './ui/SelectDropdown';
 
@@ -58,12 +77,15 @@ interface PagesViewProps {
   onToggleFollow: (page: CampusPage) => Promise<void>;
   onPageCreated: (page: CampusPage) => void;
   onPageUpdated: (pageId: string, patch: Partial<CampusPage>) => void;
+  onPageDeleted: (pageId: string) => void;
   onPostCreated: (post: PostItem) => void;
   onPostDeleted: (postId: string) => void;
   onPostUpdated: (postId: string, patch: Partial<PostItem>) => void;
   likedPostIds: Set<string>;
+  userReactions?: Record<string, ReactionEmoji>;
   bookmarkedPostIds: Set<string>;
   onToggleLike: (post: PostItem) => Promise<void>;
+  onReact?: (post: PostItem, emoji: ReactionEmoji) => Promise<void>;
   onToggleBookmark: (post: PostItem) => Promise<void>;
   onStartDm: (uid: string, name: string) => void;
   onOpenProfile: (uid: string, fallbackName?: string) => void;
@@ -83,12 +105,15 @@ export function PagesView({
   onToggleFollow,
   onPageCreated,
   onPageUpdated,
+  onPageDeleted,
   onPostCreated,
   onPostDeleted,
   onPostUpdated,
   likedPostIds,
+  userReactions,
   bookmarkedPostIds,
   onToggleLike,
+  onReact,
   onToggleBookmark,
   onStartDm,
   onOpenProfile,
@@ -110,6 +135,7 @@ export function PagesView({
   const [description, setDescription] = useState('');
   const [accent, setAccent] = useState<PageAccent>('violet');
   const [isOfficial, setIsOfficial] = useState(false);
+  const [managersOnly, setManagersOnly] = useState(false);
   const [creating, setCreating] = useState(false);
   const [formMsg, setFormMsg] = useState('');
 
@@ -127,12 +153,23 @@ export function PagesView({
   const [editPageCat, setEditPageCat] = useState<PageCategory>('Info Kampus');
   const [editPageAccent, setEditPageAccent] = useState<PageAccent>('indigo');
   const [editPageOfficial, setEditPageOfficial] = useState(false);
+  const [editPageManagersOnly, setEditPageManagersOnly] = useState(false);
+  const [editPagePhotoUrl, setEditPagePhotoUrl] = useState('');
+  const [editPagePhotoLink, setEditPagePhotoLink] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const pagePhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const [editPageBannerUrl, setEditPageBannerUrl] = useState('');
+  const [editPageBannerLink, setEditPageBannerLink] = useState('');
+  const [bannerBusy, setBannerBusy] = useState(false);
+  const pageBannerInputRef = useRef<HTMLInputElement | null>(null);
   const [savingPageEdit, setSavingPageEdit] = useState(false);
 
   const [showManagersPanel, setShowManagersPanel] = useState(false);
   const [selectedManagerUid, setSelectedManagerUid] = useState('');
   const [savingManagers, setSavingManagers] = useState(false);
   const [pageDetailMsg, setPageDetailMsg] = useState('');
+  const [confirmDeletePage, setConfirmDeletePage] = useState(false);
+  const [deletingPage, setDeletingPage] = useState(false);
 
   const selectedPage = useMemo(
     () => pages.find((p) => p.id === selectedPageId) || null,
@@ -150,9 +187,78 @@ export function PagesView({
     setEditPageCat(pg.category);
     setEditPageAccent(pg.accent);
     setEditPageOfficial(pg.isOfficial);
+    setEditPageManagersOnly(Boolean(pg.managersOnly));
+    setEditPagePhotoUrl(pg.photoUrl || '');
+    setEditPagePhotoLink(pg.photoUrl && pg.photoUrl.startsWith('http') ? pg.photoUrl : '');
+    setEditPageBannerUrl(pg.bannerUrl || '');
+    setEditPageBannerLink(pg.bannerUrl && pg.bannerUrl.startsWith('http') ? pg.bannerUrl : '');
     setPageDetailMsg('');
     setShowManagersPanel(false);
     setShowEditPage(true);
+  };
+
+  const handleUploadPagePhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoBusy(true);
+    setPageDetailMsg('');
+    try {
+      const dataUrl = await compressAvatarFile(file);
+      setEditPagePhotoUrl(dataUrl);
+      setEditPagePhotoLink('');
+    } catch (err) {
+      setPageDetailMsg(err instanceof Error ? err.message : 'Gagal memproses gambar.');
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleApplyPagePhotoLink = () => {
+    const trimmed = editPagePhotoLink.trim();
+    if (!trimmed) {
+      setEditPagePhotoUrl('');
+      return;
+    }
+    const clean = sanitizeAvatarUrl(trimmed);
+    if (!clean) {
+      setPageDetailMsg('Tautan logo harus diawali https:// atau http://');
+      return;
+    }
+    setEditPagePhotoUrl(clean);
+    setPageDetailMsg('');
+  };
+
+  const handleUploadPageBanner = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBannerBusy(true);
+    setPageDetailMsg('');
+    try {
+      const dataUrl = await compressBannerFile(file);
+      setEditPageBannerUrl(dataUrl);
+      setEditPageBannerLink('');
+    } catch (err) {
+      setPageDetailMsg(err instanceof Error ? err.message : 'Gagal memproses gambar banner.');
+    } finally {
+      setBannerBusy(false);
+    }
+  };
+
+  const handleApplyPageBannerLink = () => {
+    const trimmed = editPageBannerLink.trim();
+    if (!trimmed) {
+      setEditPageBannerUrl('');
+      return;
+    }
+    const clean = sanitizeBannerUrl(trimmed);
+    if (!clean) {
+      setPageDetailMsg('Tautan banner harus diawali https:// atau http://');
+      return;
+    }
+    setEditPageBannerUrl(clean);
+    setPageDetailMsg('');
   };
 
   const handleSavePageEdit = async (e: React.FormEvent) => {
@@ -164,6 +270,8 @@ export function PagesView({
       setPageDetailMsg('Nama minimal 2 karakter dan deskripsi minimal 5 karakter.');
       return;
     }
+    const cleanPhoto = editPagePhotoUrl ? sanitizeAvatarUrl(editPagePhotoUrl) : '';
+    const cleanBanner = editPageBannerUrl ? sanitizeBannerUrl(editPageBannerUrl) : '';
     setSavingPageEdit(true);
     setPageDetailMsg('');
     try {
@@ -171,6 +279,9 @@ export function PagesView({
         name: cleanName,
         description: cleanDesc,
         accent: editPageAccent,
+        photoUrl: cleanPhoto,
+        bannerUrl: cleanBanner,
+        managersOnly: editPageManagersOnly,
         ...(isAdmin ? { category: editPageCat, isOfficial: editPageOfficial } : {}),
       };
       await updateDoc(doc(db, 'pages', selectedPage.id), {
@@ -229,6 +340,21 @@ export function PagesView({
     }
   };
 
+  const handleDeletePage = async () => {
+    if (!selectedPage || !isAdmin) return;
+    setDeletingPage(true);
+    try {
+      await deleteDoc(doc(db, 'pages', selectedPage.id));
+      onPageDeleted(selectedPage.id);
+      setConfirmDeletePage(false);
+      onSelectPage(null);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `pages/${selectedPage.id}`);
+    } finally {
+      setDeletingPage(false);
+    }
+  };
+
   const approvedPages = useMemo(
     () =>
       pages.filter(
@@ -266,6 +392,8 @@ export function PagesView({
         creatorName: currentUser.displayName,
         status: status as 'approved' | 'pending',
         isOfficial: isAdmin ? isOfficial : false,
+        managersOnly,
+        photoUrl: '',
         followerCount: 0,
         postCount: 0,
         accent,
@@ -282,6 +410,7 @@ export function PagesView({
       setName('');
       setDescription('');
       setIsOfficial(false);
+      setManagersOnly(false);
       setShowProposeForm(false);
       setFormMsg(
         isAdmin
@@ -298,6 +427,7 @@ export function PagesView({
   const handlePostToPage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPage || selectedPage.status !== 'approved') return;
+    if (selectedPage.managersOnly && !isPageManager(selectedPage, currentUser)) return;
     const cleanContent = postContent.trim().slice(0, VALIDATION_LIMITS.postContentMax);
     if (!cleanContent) return;
     const cleanLink = linkUrl.trim() ? sanitizeUrl(linkUrl) : '';
@@ -305,6 +435,7 @@ export function PagesView({
     setPosting(true);
     try {
       const postId = makeSafeId('p');
+      const expiresAt = Timestamp.fromMillis(Date.now() + POST_LIFETIME_MS);
       const batch = writeBatch(db);
       const isUnitSelected =
         (postedAs === 'page' && isPageManager(selectedPage, currentUser)) ||
@@ -331,8 +462,10 @@ export function PagesView({
         pageName: selectedPage.name,
         isPinned: false,
         likeCount: 0,
+        reactionCounts: {},
         commentCount: 0,
         status: 'active' as const,
+        expiresAt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -343,6 +476,18 @@ export function PagesView({
       });
       await batch.commit();
       onPostCreated({ id: postId, ...data, createdAt: null, updatedAt: null });
+
+      resolveAndSendMentionNotifications({
+        text: cleanContent,
+        sender: currentUser,
+        allUsers,
+        targetType: 'post',
+        targetId: postId,
+        contextTitle: `di Laman ${selectedPage.name}`,
+        page: selectedPage,
+        canBroadcastPage: isPageManager(selectedPage, currentUser),
+      }).catch(() => {});
+
       setPostContent('');
       setPostedAs('personal');
       setLinkUrl('');
@@ -356,7 +501,7 @@ export function PagesView({
   // Page Detail View
   if (selectedPage) {
     const sw = ACCENT_SWATCHES[selectedPage.accent] || ACCENT_SWATCHES.indigo;
-    const pagePosts = posts.filter((p) => p.pageId === selectedPage.id);
+    const pagePosts = posts.filter((p) => p.pageId === selectedPage.id && !isPostExpired(p));
     const isFollowing = followedPageIds.has(selectedPage.id);
     const canManagePage = isPageManager(selectedPage, currentUser);
     const managerIds = Array.isArray(selectedPage.managerIds) ? selectedPage.managerIds : [];
@@ -382,19 +527,52 @@ export function PagesView({
         </button>
 
         <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl overflow-hidden">
-          <div className={`h-20 ${sw.bg}`} />
+          {selectedPage.bannerUrl ? (
+            <div className={`relative h-36 sm:h-48 ${sw.bg} overflow-hidden`}>
+              <img
+                src={selectedPage.bannerUrl}
+                alt={`Banner ${selectedPage.name}`}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          ) : (
+            <div className={`h-20 ${sw.bg}`} />
+          )}
           <div className="p-5 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <h1 className="text-xl font-extrabold tracking-tight">{selectedPage.name}</h1>
-                  {selectedPage.isOfficial && (
-                    <BadgeCheck className="w-5 h-5 text-[#3E4095] dark:text-[#9EA3F5]" />
-                  )}
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="-mt-11 relative z-10 rounded-2xl p-1 bg-white dark:bg-[#151824] shrink-0 shadow-xs">
+                  <PageAvatar
+                    name={selectedPage.name}
+                    accent={selectedPage.accent}
+                    photoUrl={selectedPage.photoUrl}
+                    className="w-16 h-16"
+                    roundedClassName="rounded-xl"
+                    textClassName="text-xl"
+                  />
                 </div>
-                <div className="text-xs text-[#69708A] dark:text-[#8F96B2] mt-0.5">
-                  @{selectedPage.handle} &middot; {selectedPage.category} &middot;{' '}
-                  <span className="tabular-nums">{selectedPage.followerCount} pengikut</span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h1 className="text-xl font-extrabold tracking-tight">{selectedPage.name}</h1>
+                    {selectedPage.isOfficial && (
+                      <BadgeCheck className="w-5 h-5 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[#69708A] dark:text-[#8F96B2] mt-0.5">
+                    <span>{selectedPage.category}</span>
+                    <span>&middot;</span>
+                    <span className="tabular-nums">{selectedPage.followerCount} pengikut</span>
+                    {selectedPage.managersOnly && (
+                      <>
+                        <span>&middot;</span>
+                        <span className="inline-flex items-center gap-1 font-medium text-[#673A94] dark:text-[#CFA6F7]">
+                          <Lock className="w-3 h-3" />
+                          Hanya pengelola
+                        </span>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -424,6 +602,16 @@ export function PagesView({
                     {showEditPage ? 'Tutup Edit' : 'Edit Laman'}
                   </button>
                 )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeletePage((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#C62C90]/35 text-xs font-semibold text-[#C62C90] hover:bg-[#C62C90]/10 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus Laman
+                  </button>
+                )}
                 {selectedPage.status === 'approved' && (
                   <button
                     type="button"
@@ -439,11 +627,37 @@ export function PagesView({
                 )}
               </div>
             </div>
+
+            {isAdmin && confirmDeletePage && (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#FDF0F8] dark:bg-[#C62C90]/15 border border-[#C62C90]/25 text-xs">
+                <span className="font-medium text-[#8C1D64] dark:text-[#F4A6D6]">
+                  Hapus permanen Laman <strong>{selectedPage.name}</strong>? Tindakan ini tidak bisa dibatalkan.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={deletingPage}
+                    onClick={() => setConfirmDeletePage(false)}
+                    className="px-2.5 py-1 rounded-lg font-medium text-[#454B63] dark:text-[#C7CCE0] cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingPage}
+                    onClick={handleDeletePage}
+                    className="px-3 py-1 rounded-lg bg-[#C62C90] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {deletingPage ? 'Menghapus...' : 'Ya, Hapus Laman'}
+                  </button>
+                </div>
+              </div>
+            )}
             <p className="text-sm text-[#4F556D] dark:text-[#AEB4CC] leading-relaxed">
               {selectedPage.description}
             </p>
 
-            {managerUsers.length > 0 && (
+            {managerUsers.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#69708A] dark:text-[#8F96B2] pt-1">
                 <span className="font-semibold">Pengelola:</span>
                 {managerUsers.map((m, idx) => (
@@ -459,6 +673,12 @@ export function PagesView({
                   </React.Fragment>
                 ))}
               </div>
+            ) : (
+              isAdmin && (
+                <div className="text-xs text-[#69708A] dark:text-[#8F96B2] pt-1">
+                  Status: Menunggu diklaim pengelola — klik tombol <span className="font-semibold text-[#673A94] dark:text-[#CFA6F7]">Pengelola</span> di atas untuk menyerahkan akses.
+                </div>
+              )
             )}
 
             {pageDetailMsg && (
@@ -604,6 +824,158 @@ export function PagesView({
                   onChange={(e) => setEditPageDesc(e.target.value)}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] resize-none"
                 />
+                <div className="p-3 rounded-lg bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <PageAvatar
+                      name={editPageName || selectedPage.name}
+                      accent={editPageAccent}
+                      photoUrl={editPagePhotoUrl}
+                      className="w-12 h-12"
+                      roundedClassName="rounded-xl"
+                      textClassName="text-base"
+                    />
+                    <div className="flex-1 min-w-[180px] space-y-1.5">
+                      <div className="text-xs font-semibold text-[#111322] dark:text-[#F1F3FA]">
+                        Foto / Logo Laman
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={pagePhotoInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleUploadPagePhoto}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          disabled={photoBusy}
+                          onClick={() => pagePhotoInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-[11px] font-semibold text-[#3E4095] dark:text-[#C7CCFF] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer disabled:opacity-50"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          {photoBusy ? 'Memproses...' : 'Unggah Logo'}
+                        </button>
+                        {editPagePhotoUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditPagePhotoUrl('');
+                              setEditPagePhotoLink('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold text-[#C62C90] hover:bg-[#C62C90]/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Hapus
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Link2 className="w-3.5 h-3.5 text-[#69708A] shrink-0" />
+                    <input
+                      type="url"
+                      value={editPagePhotoLink}
+                      onChange={(e) => setEditPagePhotoLink(e.target.value)}
+                      placeholder="Atau tempel tautan logo (https://...)"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyPagePhotoLink}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] text-[11px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      Pakai
+                    </button>
+                  </div>
+                </div>
+
+                {/* Banner / Cover image editor (showcase achievements & events) */}
+                <div className="p-3 rounded-lg bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111322] dark:text-[#F1F3FA]">
+                      <ImageIcon className="w-3.5 h-3.5 text-[#3E4095] dark:text-[#A8ADF7]" />
+                      Gambar Banner / Sampul Laman
+                    </div>
+                    {editPageBannerUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditPageBannerUrl('');
+                          setEditPageBannerLink('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#C62C90] hover:bg-[#C62C90]/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Hapus Banner
+                      </button>
+                    )}
+                  </div>
+                  {editPageBannerUrl && (
+                    <div className="rounded-lg overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] h-28 bg-[#0F121D]">
+                      <img
+                        src={editPageBannerUrl}
+                        alt="Pratinjau banner Laman"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={pageBannerInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleUploadPageBanner}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={bannerBusy}
+                      onClick={() => pageBannerInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-[11px] font-semibold text-[#3E4095] dark:text-[#C7CCFF] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      {bannerBusy ? 'Memproses...' : 'Unggah Banner'}
+                    </button>
+                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                      <Link2 className="w-3.5 h-3.5 text-[#69708A] shrink-0" />
+                      <input
+                        type="url"
+                        value={editPageBannerLink}
+                        onChange={(e) => setEditPageBannerLink(e.target.value)}
+                        placeholder="Atau tempel tautan banner (https://...)"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleApplyPageBannerLink}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] text-[11px] font-semibold shrink-0 cursor-pointer"
+                      >
+                        Pakai
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2 p-2.5 rounded-lg bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editPageManagersOnly}
+                    onChange={(e) => setEditPageManagersOnly(e.target.checked)}
+                    className="accent-[#673A94] mt-0.5"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-[#673A94] dark:text-[#CFA6F7]" />
+                      Hanya pengelola yang boleh membuat kiriman
+                    </div>
+                    <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                      Cocok untuk Rektorat, Lembaga &amp; Laman Resmi Prodi (pengelola ditunjuk dev-01). Untuk HMJ/komunitas mahasiswa, biarkan terbuka.
+                    </div>
+                  </div>
+                </label>
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     {ACCENT_KEYS.map((key) => (
@@ -630,7 +1002,7 @@ export function PagesView({
                   </div>
                   <button
                     type="submit"
-                    disabled={savingPageEdit}
+                    disabled={savingPageEdit || photoBusy}
                     className="px-3.5 py-1.5 rounded-lg bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     {savingPageEdit ? 'Menyimpan...' : 'Simpan'}
@@ -642,19 +1014,44 @@ export function PagesView({
         </div>
 
         {selectedPage.status === 'approved' && (
-          <form
-            onSubmit={handlePostToPage}
-            className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 space-y-2.5"
-          >
-            <textarea
-              rows={2}
-              required
-              maxLength={VALIDATION_LIMITS.postContentMax}
-              value={postContent}
-              onChange={(e) => setPostContent(e.target.value)}
-              placeholder={`Tulis info atau diskusi di ${selectedPage.name}...`}
-              className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none resize-none"
-            />
+          selectedPage.managersOnly && !canManagePage ? (
+            <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 flex items-center gap-3 text-xs text-[#585E75] dark:text-[#9AA1BA]">
+              <Lock className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
+              <span>
+                Laman ini hanya menerima kiriman dari pengelola resmi. Anda tetap dapat mengikuti, menyukai, dan berkomentar pada kiriman di bawah.
+              </span>
+            </div>
+          ) : (
+            <form
+              onSubmit={handlePostToPage}
+              className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 space-y-2.5"
+            >
+            <div className="relative">
+              <textarea
+                rows={2}
+                required
+                maxLength={VALIDATION_LIMITS.postContentMax}
+                value={postContent}
+                onChange={(e) => setPostContent(e.target.value)}
+                placeholder={
+                  canManagePage
+                    ? `Tulis info di ${selectedPage.name} (ketik @semua untuk beritahu pengikut)...`
+                    : `Tulis info atau diskusi di ${selectedPage.name}...`
+                }
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none resize-none"
+              />
+              <MentionPopover
+                text={postContent}
+                currentUser={currentUser}
+                users={allUsers}
+                allowAllTag={canManagePage}
+                allTagHint="Beritahu semua pengikut Laman"
+                onSelect={setPostContent}
+              />
+            </div>
+            <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+              Kiriman tersimpan selama {POST_LIFETIME_DAYS} hari.
+            </p>
             {(unitLabel || canManagePage) && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-[#585E75] dark:text-[#9AA1BA]">
@@ -732,6 +1129,7 @@ export function PagesView({
               </button>
             </div>
           </form>
+          )
         )}
 
         <div className="space-y-3">
@@ -746,10 +1144,13 @@ export function PagesView({
                 post={post}
                 currentUser={currentUser}
                 allUsers={allUsers}
+                pages={pages}
                 presenceMap={presenceMap}
                 isLiked={likedPostIds.has(post.id)}
+                userReaction={userReactions?.[post.id] || null}
                 isBookmarked={bookmarkedPostIds.has(post.id)}
                 onToggleLike={onToggleLike}
+                onReact={onReact}
                 onToggleBookmark={onToggleBookmark}
                 onDeleted={onPostDeleted}
                 onUpdated={onPostUpdated}
@@ -851,6 +1252,15 @@ export function PagesView({
                   Resmi USY
                 </label>
               )}
+              <label className="ml-1 inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={managersOnly}
+                  onChange={(e) => setManagersOnly(e.target.checked)}
+                  className="accent-[#673A94]"
+                />
+                Hanya pengelola
+              </label>
             </div>
             <button
               type="submit"
@@ -864,7 +1274,7 @@ export function PagesView({
       )}
 
       {/* Category tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible pb-1">
+      <div className="flex flex-wrap items-center gap-1.5 pb-1">
         {(['Semua', ...PAGE_CATEGORIES] as const).map((cat) => (
           <button
             key={cat}
@@ -921,8 +1331,24 @@ export function PagesView({
             return (
               <div
                 key={pg.id}
-                className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 flex flex-col justify-between gap-3 hover:border-[#673A94]/40 transition-colors"
+                className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#673A94]/40 transition-colors"
               >
+                {pg.bannerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPage(pg.id)}
+                    className={`w-full h-24 ${sw.bg} overflow-hidden block cursor-pointer`}
+                    aria-label={`Buka banner ${pg.name}`}
+                  >
+                    <img
+                      src={pg.bannerUrl}
+                      alt={`Banner ${pg.name}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                )}
+                <div className="p-4 flex flex-col justify-between gap-3 flex-1">
                 <button
                   type="button"
                   onClick={() => onSelectPage(pg.id)}
@@ -930,14 +1356,25 @@ export function PagesView({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className={`w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-white font-bold text-sm ${sw.bg}`}>
-                        {pg.name.slice(0, 2).toUpperCase()}
-                      </div>
+                      <PageAvatar
+                        name={pg.name}
+                        accent={pg.accent}
+                        photoUrl={pg.photoUrl}
+                        className="w-10 h-10"
+                        roundedClassName="rounded-xl"
+                        textClassName="text-sm"
+                      />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
                           <span className="font-bold text-sm truncate">{pg.name}</span>
                           {pg.isOfficial && (
                             <BadgeCheck className="w-4 h-4 shrink-0 text-[#3E4095] dark:text-[#9EA3F5]" />
+                          )}
+                          {pg.managersOnly && (
+                            <Lock
+                              className="w-3 h-3 shrink-0 text-[#673A94] dark:text-[#CFA6F7]"
+                              aria-label="Hanya pengelola yang boleh membuat kiriman"
+                            />
                           )}
                         </div>
                         <div className="text-xs text-[#69708A] dark:text-[#8F96B2]">
@@ -966,6 +1403,7 @@ export function PagesView({
                   >
                     {isFollowing ? 'Mengikuti' : 'Ikuti'}
                   </button>
+                </div>
                 </div>
               </div>
             );

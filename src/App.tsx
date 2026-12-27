@@ -44,26 +44,39 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType } from '.
 import {
   ACCENT_SWATCHES,
   ADMIN_EMAIL,
+  DEV_DISPLAY_NAME,
+  formatClassLabel,
   hasAdminAccess,
   isUserOnline,
   LOGO_BARUGA,
   LOGO_USY,
   makeDmChatId,
-  roleLabel,
+  timelineIdentity,
+  WEEK_DAYS,
 } from './lib/constants';
 import {
+  DEFAULT_CLASS_REMINDER,
+  getClassReminderPreference,
   getMessageSoundEnabled,
   getShowOnlineEnabled,
   playMessageSound,
+  sendBrowserNotification,
+  setClassReminderPreference,
   setMessageSoundEnabled,
   setShowOnlineEnabled,
 } from './lib/preferences';
+import { dispatchNotifications } from './lib/notifications';
 import {
   AppTab,
   CampusPage,
   ChatRoom,
+  ClassReminderPreference,
+  NotificationItem,
   PostItem,
+  ReactionEmoji,
   ReportItem,
+  SharedCourseSchedule,
+  TimetableEntry,
   UserPresence,
   UserProfile,
 } from './types';
@@ -71,6 +84,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthGate } from './components/AuthGate';
 import { PublicTimelineView } from './components/PublicTimelineView';
 import { TimelineView } from './components/TimelineView';
+import { NotificationsView } from './components/NotificationsView';
 import { AcademicView } from './components/AcademicView';
 import { PagesView } from './components/PagesView';
 import { ChatView } from './components/ChatView';
@@ -83,6 +97,15 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 const POST_PAGE_SIZE = 20;
+const DAY_NAME_BY_JS_DAY: (TimetableEntry['day'] | 'Minggu')[] = [
+  'Minggu',
+  'Senin',
+  'Selasa',
+  'Rabu',
+  'Kamis',
+  'Jumat',
+  'Sabtu',
+];
 
 export default function App() {
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -115,10 +138,24 @@ export default function App() {
   const [chats, setChats] = useState<ChatRoom[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresence>>({});
+  const [sharedCourses, setSharedCourses] = useState<SharedCourseSchedule[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [loadingNotifications, setLoadingNotifications] = useState(false);
 
   const [likedPostIds, setLikedPostIds] = useState<Set<string>>(new Set());
+  const [userReactions, setUserReactions] = useState<Record<string, ReactionEmoji>>({});
   const [bookmarkedPostIds, setBookmarkedPostIds] = useState<Set<string>>(new Set());
   const [followedPageIds, setFollowedPageIds] = useState<Set<string>>(new Set());
+
+  const [heroBannerUrl, setHeroBannerUrl] = useState<string>('');
+  const [reminderPref, setReminderPref] = useState<ClassReminderPreference>(() => {
+    try {
+      return getClassReminderPreference();
+    } catch {
+      return DEFAULT_CLASS_REMINDER;
+    }
+  });
+  const [reminderToast, setReminderToast] = useState<{ title: string; body: string } | null>(null);
 
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -128,6 +165,8 @@ export default function App() {
   const chatListenerPrimedRef = useRef(false);
   const msgSoundRef = useRef(msgSoundOn);
   msgSoundRef.current = msgSoundOn;
+  const notifPrimedRef = useRef(false);
+  const notifIdsRef = useRef<Set<string>>(new Set());
 
   // Sync dark mode class cleanly
   const toggleTheme = useCallback(() => {
@@ -186,8 +225,13 @@ export default function App() {
         setChats([]);
         setReports([]);
         setPresenceMap({});
+        setSharedCourses([]);
+        setNotifications([]);
+        setUserReactions({});
         chatTimestampsRef.current = {};
         chatListenerPrimedRef.current = false;
+        notifIdsRef.current = new Set();
+        notifPrimedRef.current = false;
         setAuthLoading(false);
         return;
       }
@@ -205,6 +249,44 @@ export default function App() {
     if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
     return 0;
   };
+
+  // Load customizable Baruga hero banner from /settings/app (public read)
+  useEffect(() => {
+    let active = true;
+    const loadBanner = async () => {
+      try {
+        const snap = await getDoc(doc(db, 'settings', 'app'));
+        if (active && snap.exists()) {
+          const data = snap.data() as { heroImageUrl?: string };
+          setHeroBannerUrl(typeof data.heroImageUrl === 'string' ? data.heroImageUrl : '');
+        }
+      } catch {
+        // fallback to default bundled hero image
+      }
+    };
+    loadBanner();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleUpdateHeroBanner = useCallback(
+    async (url: string) => {
+      if (!profile || !hasAdminAccess(profile)) return;
+      await setDoc(doc(db, 'settings', 'app'), {
+        heroImageUrl: url,
+        updatedBy: profile.uid,
+        updatedAt: serverTimestamp(),
+      });
+      setHeroBannerUrl(url);
+    },
+    [profile]
+  );
+
+  const handleUpdateReminder = useCallback((pref: ClassReminderPreference) => {
+    setReminderPref(pref);
+    setClassReminderPreference(pref);
+  }, []);
 
   // Load verified workspace data ONCE on verification (quota-efficient getDocs, no idle listeners!)
   const loadWorkspaceData = useCallback(async (prof: UserProfile) => {
@@ -249,8 +331,8 @@ export default function App() {
 
       // 3. Members directory (Admin reads all for verification queue; civitas reads verified)
       const usersQuery = isAdmin
-        ? query(collection(db, 'users'), limit(100))
-        : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(80));
+        ? query(collection(db, 'users'), limit(200))
+        : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150));
       const userSnap = await getDocs(usersQuery);
       setUsers(userSnap.docs.map((d) => d.data() as UserProfile));
 
@@ -268,7 +350,17 @@ export default function App() {
       const bmSnap = await getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50)));
       setBookmarkedPostIds(new Set(bmSnap.docs.map((d) => d.id)));
 
-      // 6. Admin moderation reports
+      // 6. Shared lecturer course schedules
+      try {
+        const courseSnap = await getDocs(query(collection(db, 'courses'), limit(100)));
+        setSharedCourses(
+          courseSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SharedCourseSchedule, 'id'>) }))
+        );
+      } catch {
+        setSharedCourses([]);
+      }
+
+      // 7. Admin moderation reports
       if (isAdmin) {
         const repSnap = await getDocs(query(collection(db, 'reports'), limit(50)));
         setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportItem, 'id'>) })));
@@ -294,8 +386,8 @@ export default function App() {
         isOnline: online,
         lastSeenAt: serverTimestamp(),
       });
-    } catch {
-      // ignore transient presence errors
+    } catch (err) {
+      console.warn('[Baruga USY] Gagal memperbarui status aktif:', err);
     }
   }, []);
 
@@ -315,30 +407,75 @@ export default function App() {
       writeOwnPresence(uid, false);
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', pushCurrent);
+    window.addEventListener('online', pushCurrent);
+    window.addEventListener('pageshow', pushCurrent);
     window.addEventListener('pagehide', onPageHide);
 
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', pushCurrent);
+      window.removeEventListener('online', pushCurrent);
+      window.removeEventListener('pageshow', pushCurrent);
       window.removeEventListener('pagehide', onPageHide);
     };
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, showOnlineOn, writeOwnPresence]);
 
-  // Subscribe to compact presence snapshots while verified
+  // Subscribe to compact presence snapshots while verified (raised limit for larger mobile campus)
   useEffect(() => {
     if (!profile || (profile.verificationStatus !== 'verified' && !hasAdminAccess(profile))) return;
-    const q = query(collection(db, 'presence'), limit(100));
+    const q = query(collection(db, 'presence'), limit(250));
     const unsubscribe = onSnapshot(
       q,
       (snap) => {
         const next: Record<string, UserPresence> = {};
         snap.docs.forEach((d) => {
-          next[d.id] = d.data() as UserPresence;
+          next[d.id] = d.data({ serverTimestamps: 'estimate' }) as UserPresence;
         });
         setPresenceMap(next);
       },
+      (err) => {
+        console.warn('[Baruga USY] Gagal membaca status aktif:', err);
+      }
+    );
+    return unsubscribe;
+  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin]);
+
+  // Subscribe to personal notifications in real time
+  useEffect(() => {
+    if (!profile || (profile.verificationStatus !== 'verified' && !hasAdminAccess(profile))) return;
+    setLoadingNotifications(true);
+    const q = query(
+      collection(db, 'notifications'),
+      where('recipientId', '==', profile.uid),
+      limit(50)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+        let hasNewUnread = false;
+        const nextIds = new Set<string>();
+        list.forEach((item) => {
+          nextIds.add(item.id);
+          if (notifPrimedRef.current && !notifIdsRef.current.has(item.id) && !item.read) {
+            hasNewUnread = true;
+          }
+        });
+        notifIdsRef.current = nextIds;
+        notifPrimedRef.current = true;
+        setNotifications(list);
+        setLoadingNotifications(false);
+        if (hasNewUnread && msgSoundRef.current) {
+          playMessageSound();
+        }
+      },
       () => {
-        // silent fallback if presence read is unavailable
+        setLoadingNotifications(false);
       }
     );
     return unsubscribe;
@@ -389,36 +526,194 @@ export default function App() {
     return unsubscribe;
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, profile?.displayName]);
 
-  // Check liked state lazily for visible posts (capped once per batch to preserve quota)
+  // Check liked & emoji-reacted state lazily for visible posts (capped once per batch to preserve quota)
   useEffect(() => {
     if (!profile || profile.verificationStatus !== 'verified') return;
     if (posts.length === 0) return;
     let active = true;
-    const syncLikes = async () => {
-      const checks = posts.slice(0, 20).map(async (p) => {
-        try {
-          const snap = await getDoc(doc(db, 'posts', p.id, 'likes', profile.uid));
-          return snap.exists() ? p.id : null;
-        } catch {
-          return null;
-        }
-      });
-      const res = await Promise.all(checks);
+    const syncLikesAndReactions = async () => {
+      const slice = posts.slice(0, 20);
+      const [likeRes, reactRes] = await Promise.all([
+        Promise.all(
+          slice.map(async (p) => {
+            try {
+              const snap = await getDoc(doc(db, 'posts', p.id, 'likes', profile.uid));
+              return snap.exists() ? p.id : null;
+            } catch {
+              return null;
+            }
+          })
+        ),
+        Promise.all(
+          slice.map(async (p) => {
+            try {
+              const snap = await getDoc(doc(db, 'posts', p.id, 'reactions', profile.uid));
+              if (!snap.exists()) return null;
+              const data = snap.data() as { emoji?: ReactionEmoji };
+              return data.emoji ? ([p.id, data.emoji] as const) : null;
+            } catch {
+              return null;
+            }
+          })
+        ),
+      ]);
       if (active) {
         setLikedPostIds((prev) => {
           const next = new Set(prev);
-          res.forEach((id) => {
+          likeRes.forEach((id) => {
             if (id) next.add(id);
+          });
+          return next;
+        });
+        setUserReactions((prev) => {
+          const next = { ...prev };
+          reactRes.forEach((entry) => {
+            if (entry) next[entry[0]] = entry[1];
           });
           return next;
         });
       }
     };
-    syncLikes();
+    syncLikesAndReactions();
     return () => {
       active = false;
     };
   }, [profile?.uid, profile?.verificationStatus, posts.length]);
+
+  // Upcoming class reminder checker (every 60s, supports 24h / 6h / 1h / 30m / custom day-before time)
+  useEffect(() => {
+    if (!profile || profile.verificationStatus !== 'verified' || reminderPref.mode === 'off') {
+      return;
+    }
+
+    const checkReminders = () => {
+      const now = new Date();
+      const cacheKey = `usy_link_academic_${profile.uid}`;
+      let ownEntries: TimetableEntry[] = [];
+      try {
+        const raw = localStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { timetable?: TimetableEntry[] };
+          if (Array.isArray(parsed.timetable)) ownEntries = parsed.timetable;
+        }
+      } catch {
+        // ignore parse errors
+      }
+
+      const studentCourses: TimetableEntry[] =
+        profile.role === 'mahasiswa'
+          ? sharedCourses
+              .filter((c) => {
+                const sameProdi =
+                  (c.studyProgram || '').trim().toLowerCase() ===
+                  (profile.studyProgram || '').trim().toLowerCase();
+                const sameBatch =
+                  !c.batchYear ||
+                  c.batchYear === 'Semua' ||
+                  (profile.batchYear || '').trim() === c.batchYear.trim();
+                const sameClass =
+                  !c.classGroup ||
+                  c.classGroup === 'Semua' ||
+                  !profile.classGroup ||
+                  c.classGroup.trim().toLowerCase() === profile.classGroup.trim().toLowerCase();
+                return sameProdi && sameBatch && sameClass;
+              })
+              .map((c) => ({
+                id: `shared_${c.id}`,
+                courseName: c.courseName,
+                lecturer: c.lecturerName,
+                room: c.room || 'Ruang belum diatur',
+                day: c.day,
+                startTime: c.startTime,
+                endTime: c.endTime,
+                credits: c.credits,
+                color: c.color,
+                studyProgram: c.studyProgram,
+                batchYear: c.batchYear,
+                classGroup: c.classGroup,
+                isShared: true,
+              }))
+          : [];
+
+      const merged = [...ownEntries, ...studentCourses];
+      if (merged.length === 0) return;
+
+      const sentKey = `baruga_usy_rem_sent_${profile.uid}`;
+      let sentMap: Record<string, string> = {};
+      try {
+        const raw = localStorage.getItem(sentKey);
+        if (raw) sentMap = JSON.parse(raw) as Record<string, string>;
+      } catch {
+        sentMap = {};
+      }
+
+      const todayStamp = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      let changed = false;
+
+      for (const entry of merged) {
+        const targetDayIdx = DAY_NAME_BY_JS_DAY.indexOf(entry.day);
+        if (targetDayIdx < 0 || !WEEK_DAYS.includes(entry.day)) continue;
+        const [hh, mm] = (entry.startTime || '08:00').split(':').map((n) => Number(n) || 0);
+
+        const nextOccurrence = new Date(now);
+        const daysAhead = (targetDayIdx - now.getDay() + 7) % 7;
+        nextOccurrence.setDate(now.getDate() + daysAhead);
+        nextOccurrence.setHours(hh, mm, 0, 0);
+        if (nextOccurrence.getTime() <= now.getTime()) {
+          nextOccurrence.setDate(nextOccurrence.getDate() + 7);
+        }
+
+        const classKey = `${entry.id}_${nextOccurrence.getFullYear()}-${nextOccurrence.getMonth() + 1}-${nextOccurrence.getDate()}_${reminderPref.mode}_${reminderPref.specificTime}`;
+        if (sentMap[classKey]) continue;
+
+        let shouldFire = false;
+        const diffMs = nextOccurrence.getTime() - now.getTime();
+        const diffMin = diffMs / 60000;
+
+        if (reminderPref.mode === '24h') {
+          shouldFire = diffMin <= 24 * 60 && diffMin >= 24 * 60 - 10;
+        } else if (reminderPref.mode === '6h') {
+          shouldFire = diffMin <= 6 * 60 && diffMin >= 6 * 60 - 10;
+        } else if (reminderPref.mode === '1h') {
+          shouldFire = diffMin <= 60 && diffMin >= 45;
+        } else if (reminderPref.mode === '30m') {
+          shouldFire = diffMin <= 30 && diffMin >= 15;
+        } else if (reminderPref.mode === 'custom_time') {
+          const [rh, rm] = (reminderPref.specificTime || '19:00').split(':').map((n) => Number(n) || 0);
+          const dayBefore = new Date(nextOccurrence);
+          dayBefore.setDate(nextOccurrence.getDate() - 1);
+          dayBefore.setHours(rh, rm, 0, 0);
+          const deltaMin = (now.getTime() - dayBefore.getTime()) / 60000;
+          shouldFire = deltaMin >= 0 && deltaMin <= 10;
+        }
+
+        if (shouldFire) {
+          const classTag = entry.studyProgram
+            ? ` · ${formatClassLabel(entry.studyProgram, entry.classGroup || '')}`
+            : '';
+          const title = `Pengingat Kelas: ${entry.courseName}`;
+          const body = `${entry.day}, ${entry.startTime}–${entry.endTime} · ${entry.room}${classTag}`;
+          sentMap[classKey] = todayStamp;
+          changed = true;
+          setReminderToast({ title, body });
+          if (msgSoundRef.current) playMessageSound();
+          sendBrowserNotification(title, body);
+        }
+      }
+
+      if (changed) {
+        try {
+          localStorage.setItem(sentKey, JSON.stringify(sentMap));
+        } catch {
+          // ignore storage errors
+        }
+      }
+    };
+
+    checkReminders();
+    const timer = window.setInterval(checkReminders, 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.studyProgram, profile?.batchYear, profile?.classGroup, sharedCourses, reminderPref]);
 
   // Check followed state lazily for approved pages
   useEffect(() => {
@@ -507,14 +802,12 @@ export default function App() {
   };
 
   const handleToggleShowOnline = () => {
-    setShowOnlineOn((prev) => {
-      const next = !prev;
-      setShowOnlineEnabled(next);
-      if (profile) {
-        writeOwnPresence(profile.uid, next);
-      }
-      return next;
-    });
+    const next = !showOnlineOn;
+    setShowOnlineOn(next);
+    setShowOnlineEnabled(next);
+    if (profile) {
+      writeOwnPresence(profile.uid, next);
+    }
   };
 
   const handleRefreshProfile = async () => {
@@ -554,6 +847,115 @@ export default function App() {
       await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `posts/${post.id}/likes/${profile.uid}`);
+    }
+  };
+
+  const handleReactPost = async (post: PostItem, emoji: ReactionEmoji) => {
+    if (!profile) return;
+    const prevEmoji = userReactions[post.id];
+    const removing = prevEmoji === emoji;
+
+    const currentCounts: Partial<Record<ReactionEmoji, number>> = { ...(post.reactionCounts || {}) };
+    if (prevEmoji) {
+      const nextPrev = Math.max(0, (currentCounts[prevEmoji] || 0) - 1);
+      if (nextPrev > 0) currentCounts[prevEmoji] = nextPrev;
+      else delete currentCounts[prevEmoji];
+    }
+    if (!removing) {
+      currentCounts[emoji] = (currentCounts[emoji] || 0) + 1;
+    }
+    const nextTotal = Object.values(currentCounts).reduce((sum, n) => sum + (n || 0), 0);
+
+    setUserReactions((prev) => {
+      const next = { ...prev };
+      if (removing) delete next[post.id];
+      else next[post.id] = emoji;
+      return next;
+    });
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === post.id ? { ...p, reactionCounts: currentCounts, likeCount: nextTotal } : p
+      )
+    );
+
+    try {
+      const batch = writeBatch(db);
+      const reactRef = doc(db, 'posts', post.id, 'reactions', profile.uid);
+      const postRef = doc(db, 'posts', post.id);
+      if (removing) {
+        batch.delete(reactRef);
+      } else {
+        batch.set(reactRef, { uid: profile.uid, emoji, createdAt: serverTimestamp() });
+      }
+      batch.update(postRef, {
+        reactionCounts: currentCounts,
+        likeCount: nextTotal,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      if (!removing && post.authorId !== profile.uid) {
+        dispatchNotifications({
+          recipientIds: [post.authorId],
+          sender: profile,
+          type: 'reaction',
+          title: `${profile.displayName} bereaksi ${emoji} pada kiriman Anda`,
+          body: (post.content || '').slice(0, 120),
+          targetType: 'post',
+          targetId: post.id,
+        }).catch(() => {});
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `posts/${post.id}/reactions/${profile.uid}`);
+    }
+  };
+
+  const handleMarkNotifRead = async (notif: NotificationItem) => {
+    if (notif.read) return;
+    setNotifications((prev) => prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n)));
+    try {
+      await setDoc(doc(db, 'notifications', notif.id), { read: true }, { merge: true });
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleMarkAllNotifRead = async () => {
+    const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    try {
+      const batch = writeBatch(db);
+      unread.forEach((n) => batch.update(doc(db, 'notifications', n.id), { read: true }));
+      await batch.commit();
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleDeleteNotif = async (notifId: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== notifId));
+    try {
+      await deleteDoc(doc(db, 'notifications', notifId));
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleOpenNotifTarget = (notif: NotificationItem) => {
+    if (!notif.read) handleMarkNotifRead(notif);
+    if (notif.targetType === 'chat' && notif.targetId) {
+      setActiveChatId(notif.targetId);
+      setActiveTab('pesan');
+    } else if (notif.targetType === 'page' && notif.targetId) {
+      setSelectedPageId(notif.targetId);
+      setActiveTab('page');
+    } else if (notif.targetType === 'academic') {
+      setActiveTab('akademik');
+    } else if (notif.targetType === 'profile' && notif.targetId) {
+      handleOpenProfile(notif.targetId);
+    } else {
+      setActiveTab('beranda');
     }
   };
 
@@ -696,6 +1098,11 @@ export default function App() {
     [pages]
   );
 
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
   // Public read-only timeline preview + interaction auth wall for signed-out / unverified visitors
   if (authLoading || !authUser || !profile || profile.verificationStatus !== 'verified') {
     const showGate = authLoading || authWallReason !== null || (authUser && !profile);
@@ -706,6 +1113,7 @@ export default function App() {
             authUser={authUser}
             profile={profile}
             isDark={isDark}
+            heroBannerUrl={heroBannerUrl || undefined}
             onToggleTheme={toggleTheme}
             onOpenAuthWall={(reason) => setAuthWallReason(reason)}
           />
@@ -728,19 +1136,34 @@ export default function App() {
           onToggleTheme={toggleTheme}
           authError={authError}
           wallReason={authWallReason || undefined}
+          heroBannerUrl={heroBannerUrl || undefined}
           onClose={authLoading ? undefined : () => setAuthWallReason(null)}
         />
       </ErrorBoundary>
     );
   }
 
-  const navItems: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  // Desktop sidebar includes Pemberitahuan directly below Beranda
+  const sidebarNavItems: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'beranda', label: 'Beranda', icon: Home },
+    { id: 'notifikasi', label: 'Pemberitahuan', icon: Bell },
+    { id: 'akademik', label: 'Akademik', icon: CalendarDays },
+    { id: 'page', label: 'Laman', icon: LayoutGrid },
+    { id: 'pesan', label: 'Pesan', icon: MessageCircle },
+    { id: 'profil', label: 'Profil', icon: UserIcon },
+  ];
+
+  // Mobile bottom navigation keeps 5 thumb-reachable tabs; Pemberitahuan bell lives in top bar
+  const mobileNavItems: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'beranda', label: 'Beranda', icon: Home },
     { id: 'akademik', label: 'Akademik', icon: CalendarDays },
     { id: 'page', label: 'Laman', icon: LayoutGrid },
     { id: 'pesan', label: 'Pesan', icon: MessageCircle },
     { id: 'profil', label: 'Profil', icon: UserIcon },
   ];
+
+  const isDevUser = profile.role === 'admin';
+  const sidebarDisplayName = isDevUser ? DEV_DISPLAY_NAME : profile.displayName;
 
   return (
     <ErrorBoundary>
@@ -766,7 +1189,7 @@ export default function App() {
             </button>
 
             <nav className="space-y-1">
-              {navItems.map((item) => {
+              {sidebarNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id && !(item.id === 'profil' && viewedMember);
                 return (
@@ -788,6 +1211,15 @@ export default function App() {
                       <Icon className="w-4 h-4 shrink-0" />
                       {item.label}
                     </span>
+                    {item.id === 'notifikasi' && unreadNotifCount > 0 && (
+                      <span
+                        className={`text-xs font-mono tabular-nums ${
+                          active ? 'text-white' : 'text-[#C62C90] dark:text-[#F095CE]'
+                        }`}
+                      >
+                        {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                      </span>
+                    )}
                     {item.id === 'profil' && adminPendingCount > 0 && (
                       <span
                         className={`text-xs font-mono tabular-nums ${
@@ -836,20 +1268,28 @@ export default function App() {
               className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-xl hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E] text-left cursor-pointer"
             >
               <UserAvatar
-                name={profile.displayName}
+                name={sidebarDisplayName}
                 role={profile.role}
                 photoUrl={profile.photoUrl}
                 variant="pdti-gradient"
-                isOnline={showOnlineOn ? isUserOnline(presenceMap[profile.uid]) || true : false}
+                isOnline={showOnlineOn && isUserOnline(presenceMap[profile.uid])}
                 className="w-9 h-9"
               />
               <div className="min-w-0">
-                <div className="text-xs font-bold truncate">{profile.displayName}</div>
-                <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
-                  {profile.staffUnit
-                    ? `${roleLabel(profile.role)} · ${profile.staffUnit}`
-                    : roleLabel(profile.role)}
-                </div>
+                <div className="text-xs font-bold truncate">{sidebarDisplayName}</div>
+                {!isDevUser && (
+                  <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                    {(() => {
+                      const id = timelineIdentity({
+                        role: profile.role,
+                        studyProgram: profile.studyProgram,
+                        faculty: profile.faculty,
+                        staffUnit: profile.staffUnit,
+                      });
+                      return id.secondary ? `${id.primary} · ${id.secondary}` : id.primary;
+                    })()}
+                  </div>
+                )}
               </div>
             </button>
 
@@ -894,6 +1334,27 @@ export default function App() {
           </button>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setViewedMember(null);
+                setSelectedPageId(null);
+                setActiveTab('notifikasi');
+              }}
+              aria-label="Pemberitahuan"
+              className={`relative p-2 rounded-lg cursor-pointer ${
+                activeTab === 'notifikasi'
+                  ? 'bg-[#673A94]/12 text-[#673A94] dark:text-[#D5B8FF]'
+                  : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
+              }`}
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#C62C90] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                </span>
+              )}
+            </button>
             {hasAdminAccess(profile) && adminPendingCount > 0 && (
               <button
                 type="button"
@@ -917,6 +1378,38 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* Upcoming class reminder toast banner */}
+        {reminderToast && (
+          <div className="fixed top-16 lg:top-5 right-4 z-50 max-w-sm w-[calc(100%-2rem)] bg-white dark:bg-[#181C2B] border border-[#673A94]/30 rounded-2xl shadow-lg p-3.5 flex items-start gap-3">
+            <div className="w-8 h-8 rounded-xl bg-pdti-gradient text-white flex items-center justify-center shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setReminderToast(null);
+                setActiveTab('akademik');
+              }}
+              className="min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <div className="text-xs font-bold text-[#111322] dark:text-[#F1F3FA] truncate">
+                {reminderToast.title}
+              </div>
+              <div className="text-[11px] text-[#585E75] dark:text-[#9AA1BA] leading-snug">
+                {reminderToast.body}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setReminderToast(null)}
+              className="p-1 text-[#69708A] hover:text-[#111322] dark:hover:text-white cursor-pointer"
+              aria-label="Tutup pengingat"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Main Viewport */}
         <main className="flex-1 lg:pl-64 pb-24 lg:pb-10">
@@ -958,8 +1451,10 @@ export default function App() {
                     setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)))
                   }
                   likedPostIds={likedPostIds}
+                  userReactions={userReactions}
                   bookmarkedPostIds={bookmarkedPostIds}
                   onToggleLike={handleToggleLike}
+                  onReact={handleReactPost}
                   onToggleBookmark={handleToggleBookmark}
                   pages={pages}
                   followedPageIds={followedPageIds}
@@ -972,7 +1467,44 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'akademik' && <AcademicView currentUser={profile} />}
+              {activeTab === 'notifikasi' && (
+                <NotificationsView
+                  currentUser={profile}
+                  notifications={notifications}
+                  loading={loadingNotifications}
+                  reminderPref={reminderPref}
+                  onUpdateReminder={handleUpdateReminder}
+                  onMarkRead={handleMarkNotifRead}
+                  onMarkAllRead={handleMarkAllNotifRead}
+                  onDeleteNotif={handleDeleteNotif}
+                  onOpenTarget={handleOpenNotifTarget}
+                />
+              )}
+
+              {activeTab === 'akademik' && (
+                <AcademicView
+                  currentUser={profile}
+                  sharedCourses={sharedCourses}
+                  allUsers={users}
+                  reminderPref={reminderPref}
+                  onUpdateReminder={handleUpdateReminder}
+                  onCourseCreated={(course) => setSharedCourses((prev) => [course, ...prev])}
+                  onCourseDeleted={(courseId) =>
+                    setSharedCourses((prev) => prev.filter((c) => c.id !== courseId))
+                  }
+                  onUpdateStudentClassGroup={async (nextClass) => {
+                    await setDoc(
+                      doc(db, 'users', profile.uid),
+                      { classGroup: nextClass, updatedAt: serverTimestamp() },
+                      { merge: true }
+                    );
+                    setProfile((prev) => (prev ? { ...prev, classGroup: nextClass } : prev));
+                    setUsers((prev) =>
+                      prev.map((u) => (u.uid === profile.uid ? { ...u, classGroup: nextClass } : u))
+                    );
+                  }}
+                />
+              )}
 
               {activeTab === 'page' && (
                 <PagesView
@@ -989,6 +1521,10 @@ export default function App() {
                   onPageUpdated={(pageId, patch) =>
                     setPages((prev) => prev.map((pg) => (pg.id === pageId ? { ...pg, ...patch } : pg)))
                   }
+                  onPageDeleted={(pageId) => {
+                    setPages((prev) => prev.filter((pg) => pg.id !== pageId));
+                    setSelectedPageId((cur) => (cur === pageId ? null : cur));
+                  }}
                   onPostCreated={(newPost) => {
                     setPosts((prev) => [newPost, ...prev]);
                     if (newPost.pageId) {
@@ -1004,8 +1540,10 @@ export default function App() {
                     setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)))
                   }
                   likedPostIds={likedPostIds}
+                  userReactions={userReactions}
                   bookmarkedPostIds={bookmarkedPostIds}
                   onToggleLike={handleToggleLike}
+                  onReact={handleReactPost}
                   onToggleBookmark={handleToggleBookmark}
                   onStartDm={handleStartDmFromAnywhere}
                   onOpenProfile={handleOpenProfile}
@@ -1045,7 +1583,9 @@ export default function App() {
                   reports={reports}
                   bookmarkedPostIds={bookmarkedPostIds}
                   likedPostIds={likedPostIds}
+                  userReactions={userReactions}
                   onToggleLike={handleToggleLike}
+                  onReact={handleReactPost}
                   onToggleBookmark={handleToggleBookmark}
                   onPostDeleted={(postId) => setPosts((prev) => prev.filter((p) => p.id !== postId))}
                   onPostUpdated={(postId, patch) =>
@@ -1054,6 +1594,12 @@ export default function App() {
                   onProfileUpdated={(patch) => setProfile((prev) => (prev ? { ...prev, ...patch } : prev))}
                   onUserCreated={(newUser) => setUsers((prev) => [newUser, ...prev])}
                   onUserDeleted={(uid) => setUsers((prev) => prev.filter((u) => u.uid !== uid))}
+                  onUserReset={(uid, restoredPreset) =>
+                    setUsers((prev) => {
+                      const next = prev.filter((u) => u.uid !== uid);
+                      return restoredPreset ? [restoredPreset, ...next] : next;
+                    })
+                  }
                   onUserModerated={(uid, patch) =>
                     setUsers((prev) => prev.map((u) => (u.uid === uid ? { ...u, ...patch } : u)))
                   }
@@ -1063,6 +1609,10 @@ export default function App() {
                   onPageModerated={(pageId, patch) =>
                     setPages((prev) => prev.map((pg) => (pg.id === pageId ? { ...pg, ...patch } : pg)))
                   }
+                  onPageDeleted={(pageId) => {
+                    setPages((prev) => prev.filter((pg) => pg.id !== pageId));
+                    setSelectedPageId((cur) => (cur === pageId ? null : cur));
+                  }}
                   onReportModerated={(reportId, patch) =>
                     setReports((prev) => prev.map((r) => (r.id === reportId ? { ...r, ...patch } : r)))
                   }
@@ -1073,6 +1623,8 @@ export default function App() {
                     setActiveTab('page');
                   }}
                   onOpenProfile={handleOpenProfile}
+                  heroBannerUrl={heroBannerUrl || undefined}
+                  onUpdateHeroBanner={handleUpdateHeroBanner}
                   isDark={isDark}
                   onToggleTheme={toggleTheme}
                   onSignOut={handleSignOut}
@@ -1197,7 +1749,7 @@ export default function App() {
         {/* Mobile Bottom 5-Tab Navigation Bar (Everytime-inspired thumb reach) */}
         <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#121520]/95 backdrop-blur border-t border-[#E4E7F0] dark:border-[#24293B] pb-safe">
           <div className="grid grid-cols-5 h-15">
-            {navItems.map((item) => {
+            {mobileNavItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id && !(item.id === 'profil' && viewedMember);
               return (
