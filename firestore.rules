@@ -49,6 +49,19 @@ service cloud.firestore {
       );
     }
 
+    function isExecutiveSender() {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isVerifiedCivitas() &&
+        u.role in ['dosen', 'staf'] &&
+        'staffUnit' in u &&
+        u.staffUnit is string &&
+        u.staffUnit.trim().lower().matches('^(rektor|wakil\\s+rektor(\\s+(i|ii|iii|iv|[1-4]))?|warek(\\s+(i|ii|iii|iv|[1-4]))?|wr(\\s+(i|ii|iii|iv|[1-4]))?)$');
+    }
+
+    function pageHasManagers(pageData) {
+      return 'managerIds' in pageData && pageData.managerIds is list && pageData.managerIds.size() > 0;
+    }
+
     function isValidOptionalUrl(url) {
       return url is string && url.size() <= 500 && (
         url == '' ||
@@ -548,6 +561,7 @@ service cloud.firestore {
               'name', 'description', 'accent', 'photoUrl', 'bannerUrl', 'managersOnly', 'updatedAt'
             ])) ||
           (existing().status == 'approved' &&
+            pageHasManagers(existing()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) &&
             incoming().followerCount - existing().followerCount == 1 &&
             existsAfter(/databases/$(database)/documents/pages/$(pageId)/followers/$(request.auth.uid))) ||
@@ -578,7 +592,8 @@ service cloud.firestore {
           incoming().keys().hasOnly(['uid', 'createdAt']) &&
           incoming().uid == request.auth.uid &&
           incoming().createdAt == request.time &&
-          get(/databases/$(database)/documents/pages/$(pageId)).data.status == 'approved';
+          get(/databases/$(database)/documents/pages/$(pageId)).data.status == 'approved' &&
+          pageHasManagers(get(/databases/$(database)/documents/pages/$(pageId)).data);
         allow update: if false;
         allow delete: if isValidId(pageId) && isValidId(uid) && (isOwner(uid) || isAdmin());
       }
@@ -611,7 +626,8 @@ service cloud.firestore {
                 request.auth.uid in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.managerIds)
             ))) &&
             (incoming().pageId == '' || (
-              get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.status == 'approved' && (
+              get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.status == 'approved' &&
+              pageHasManagers(get(/databases/$(database)/documents/pages/$(incoming().pageId)).data) && (
                 isAdmin() ||
                 !('managersOnly' in get(/databases/$(database)/documents/pages/$(incoming().pageId)).data) ||
                 get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.managersOnly == false ||
@@ -778,7 +794,8 @@ service cloud.firestore {
         isValidNotification(incoming()) &&
         incoming().senderId == request.auth.uid &&
         incoming().read == false &&
-        incoming().createdAt == request.time;
+        incoming().createdAt == request.time &&
+        (incoming().type != 'campus_broadcast' || isExecutiveSender());
       allow update: if isVerifiedCivitas() &&
         isValidId(notifId) &&
         existing().recipientId == request.auth.uid &&

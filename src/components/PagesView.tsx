@@ -30,6 +30,7 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   ACCENT_SWATCHES,
   hasAdminAccess,
+  hasPageManagers,
   isPageManager,
   isPostExpired,
   makeSafeId,
@@ -427,6 +428,7 @@ export function PagesView({
   const handlePostToPage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPage || selectedPage.status !== 'approved') return;
+    if (!hasPageManagers(selectedPage)) return;
     if (selectedPage.managersOnly && !isPageManager(selectedPage, currentUser)) return;
     const cleanContent = postContent.trim().slice(0, VALIDATION_LIMITS.postContentMax);
     if (!cleanContent) return;
@@ -503,6 +505,7 @@ export function PagesView({
     const sw = ACCENT_SWATCHES[selectedPage.accent] || ACCENT_SWATCHES.indigo;
     const pagePosts = posts.filter((p) => p.pageId === selectedPage.id && !isPostExpired(p));
     const isFollowing = followedPageIds.has(selectedPage.id);
+    const hasManagers = hasPageManagers(selectedPage);
     const canManagePage = isPageManager(selectedPage, currentUser);
     const managerIds = Array.isArray(selectedPage.managerIds) ? selectedPage.managerIds : [];
     const managerUsers = managerIds
@@ -615,14 +618,22 @@ export function PagesView({
                 {selectedPage.status === 'approved' && (
                   <button
                     type="button"
+                    disabled={!hasManagers && !isFollowing}
                     onClick={() => onToggleFollow(selectedPage)}
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                      isFollowing
-                        ? 'border border-[#DCE0EC] dark:border-[#2C3247] text-[#454B63] dark:text-[#C7CCE0]'
-                        : 'bg-pdti-gradient text-white'
+                    title={
+                      !hasManagers && !isFollowing
+                        ? 'Belum dapat diikuti sebelum dev-01 menunjuk pengelola Laman'
+                        : undefined
+                    }
+                    className={`px-4 py-2 rounded-xl text-xs font-semibold ${
+                      !hasManagers && !isFollowing
+                        ? 'border border-[#DCE0EC] dark:border-[#2C3247] text-[#8F96B2] dark:text-[#6E758F] cursor-not-allowed'
+                        : isFollowing
+                        ? 'border border-[#DCE0EC] dark:border-[#2C3247] text-[#454B63] dark:text-[#C7CCE0] cursor-pointer'
+                        : 'bg-pdti-gradient text-white cursor-pointer'
                     }`}
                   >
-                    {isFollowing ? 'Mengikuti' : 'Ikuti Laman'}
+                    {isFollowing ? 'Mengikuti' : hasManagers ? 'Ikuti Laman' : 'Belum Ada Pengelola'}
                   </button>
                 )}
               </div>
@@ -1014,7 +1025,17 @@ export function PagesView({
         </div>
 
         {selectedPage.status === 'approved' && (
-          selectedPage.managersOnly && !canManagePage ? (
+          !hasManagers ? (
+            <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 flex items-center gap-3 text-xs text-[#585E75] dark:text-[#9AA1BA]">
+              <Lock className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
+              <span>
+                Laman ini belum memiliki pengelola sehingga belum dapat diikuti atau menerima kiriman.
+                {isAdmin
+                  ? ' Silakan klik tombol Pengelola di atas untuk menunjuk pengelola agar Laman aktif.'
+                  : ' Menunggu dev-01 menunjuk pengelola resmi.'}
+              </span>
+            </div>
+          ) : selectedPage.managersOnly && !canManagePage ? (
             <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 flex items-center gap-3 text-xs text-[#585E75] dark:text-[#9AA1BA]">
               <Lock className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
               <span>
@@ -1328,6 +1349,7 @@ export function PagesView({
           {approvedPages.map((pg) => {
             const sw = ACCENT_SWATCHES[pg.accent] || ACCENT_SWATCHES.indigo;
             const isFollowing = followedPageIds.has(pg.id);
+            const hasManagers = hasPageManagers(pg);
             return (
               <div
                 key={pg.id}
@@ -1378,7 +1400,12 @@ export function PagesView({
                           )}
                         </div>
                         <div className="text-xs text-[#69708A] dark:text-[#8F96B2]">
-                          {pg.category} &middot; <span className="tabular-nums">{pg.followerCount} pengikut</span>
+                          {pg.category} &middot;{' '}
+                          {hasManagers ? (
+                            <span className="tabular-nums">{pg.followerCount} pengikut</span>
+                          ) : (
+                            <span>Menunggu pengelola</span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1394,14 +1421,22 @@ export function PagesView({
                   </span>
                   <button
                     type="button"
+                    disabled={!hasManagers && !isFollowing}
                     onClick={() => onToggleFollow(pg)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      isFollowing
-                        ? 'bg-[#F0F2F7] dark:bg-[#1E2233] text-[#454B63] dark:text-[#C7CCE0]'
-                        : 'bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF]'
+                    title={
+                      !hasManagers && !isFollowing
+                        ? 'Belum dapat diikuti sebelum dev-01 menunjuk pengelola Laman'
+                        : undefined
+                    }
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                      !hasManagers && !isFollowing
+                        ? 'bg-[#F0F2F7] dark:bg-[#1E2233] text-[#8F96B2] dark:text-[#6E758F] cursor-not-allowed'
+                        : isFollowing
+                        ? 'bg-[#F0F2F7] dark:bg-[#1E2233] text-[#454B63] dark:text-[#C7CCE0] cursor-pointer'
+                        : 'bg-[#3E4095]/10 dark:bg-[#673A94]/25 text-[#3E4095] dark:text-[#D5B8FF] cursor-pointer'
                     }`}
                   >
-                    {isFollowing ? 'Mengikuti' : 'Ikuti'}
+                    {isFollowing ? 'Mengikuti' : hasManagers ? 'Ikuti' : 'Belum aktif'}
                   </button>
                 </div>
                 </div>

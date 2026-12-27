@@ -33,6 +33,7 @@ import {
   LogOut,
   MessageCircle,
   Moon,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Sun,
@@ -47,6 +48,7 @@ import {
   DEV_DISPLAY_NAME,
   formatClassLabel,
   hasAdminAccess,
+  hasPageManagers,
   isUserOnline,
   LOGO_BARUGA,
   LOGO_USY,
@@ -983,6 +985,7 @@ export default function App() {
   const handleToggleFollowPage = async (page: CampusPage) => {
     if (!profile || page.status !== 'approved') return;
     const following = followedPageIds.has(page.id);
+    if (!following && !hasPageManagers(page)) return;
     setFollowedPageIds((prev) => {
       const next = new Set(prev);
       if (following) next.delete(page.id);
@@ -1103,6 +1106,99 @@ export default function App() {
     [notifications]
   );
 
+  // In-app refresh (button + mobile pull-to-refresh without F5)
+  const PULL_THRESHOLD = 68;
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshToast, setRefreshToast] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
+  const pullStartYRef = useRef<number | null>(null);
+  const pullDistanceRef = useRef(0);
+  const refreshToastTimerRef = useRef<number | null>(null);
+
+  const handleManualRefresh = useCallback(async () => {
+    if (!profile || profile.verificationStatus !== 'verified' || isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await loadWorkspaceData(profile);
+      setRefreshToast(true);
+      if (refreshToastTimerRef.current) window.clearTimeout(refreshToastTimerRef.current);
+      refreshToastTimerRef.current = window.setTimeout(() => setRefreshToast(false), 1600);
+    } finally {
+      setIsRefreshing(false);
+      setPullDistance(0);
+      pullDistanceRef.current = 0;
+    }
+  }, [profile, isRefreshing, loadWorkspaceData]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshToastTimerRef.current) window.clearTimeout(refreshToastTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!profile || profile.verificationStatus !== 'verified') return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (isRefreshing || showSettings || window.scrollY > 0) {
+        pullStartYRef.current = null;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('input, textarea, select, [data-no-pull="true"]')) {
+        pullStartYRef.current = null;
+        return;
+      }
+      pullStartYRef.current = e.touches[0]?.clientY ?? null;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (pullStartYRef.current === null || isRefreshing) return;
+      if (window.scrollY > 0) {
+        pullStartYRef.current = null;
+        if (pullDistanceRef.current !== 0) {
+          pullDistanceRef.current = 0;
+          setPullDistance(0);
+        }
+        return;
+      }
+      const currentY = e.touches[0]?.clientY ?? pullStartYRef.current;
+      const dy = currentY - pullStartYRef.current;
+      if (dy > 8) {
+        const damped = Math.min(92, Math.round((dy - 8) * 0.48));
+        pullDistanceRef.current = damped;
+        setPullDistance(damped);
+      } else if (pullDistanceRef.current !== 0) {
+        pullDistanceRef.current = 0;
+        setPullDistance(0);
+      }
+    };
+
+    const onTouchEnd = () => {
+      const dist = pullDistanceRef.current;
+      pullStartYRef.current = null;
+      if (dist >= PULL_THRESHOLD && !isRefreshing) {
+        setPullDistance(52);
+        pullDistanceRef.current = 52;
+        void handleManualRefresh();
+      } else if (dist !== 0) {
+        pullDistanceRef.current = 0;
+        setPullDistance(0);
+      }
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [profile, isRefreshing, showSettings, handleManualRefresh]);
+
   // Public read-only timeline preview + interaction auth wall for signed-out / unverified visitors
   if (authLoading || !authUser || !profile || profile.verificationStatus !== 'verified') {
     const showGate = authLoading || authWallReason !== null || (authUser && !profile);
@@ -1171,27 +1267,40 @@ export default function App() {
         {/* Desktop Sidebar Navigation */}
         <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:left-0 bg-white dark:bg-[#121520] border-r border-[#E4E7F0] dark:border-[#24293B] p-5 justify-between z-30">
           <div className="space-y-7">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('beranda');
-                setSelectedPageId(null);
-                setViewedMember(null);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              aria-label="Kembali ke Beranda Baruga USY"
-              className="flex items-center gap-2.5 px-2 py-1 rounded-xl hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E] transition-colors cursor-pointer text-left"
-            >
-              <img src={LOGO_BARUGA} alt="Baruga USY" className="w-8 h-8 object-contain shrink-0 rounded-lg" />
-              <span className="text-lg font-extrabold tracking-tight whitespace-nowrap">
-                <span className="text-pdti-gradient">Baruga</span> USY
-              </span>
-            </button>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('beranda');
+                  setSelectedPageId(null);
+                  setViewedMember(null);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-label="Kembali ke Beranda Baruga USY"
+                className="flex items-center gap-2.5 px-2 py-1 rounded-xl hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E] transition-colors cursor-pointer text-left min-w-0"
+              >
+                <img src={LOGO_BARUGA} alt="Baruga USY" className="w-8 h-8 object-contain shrink-0 rounded-lg" />
+                <span className="text-lg font-extrabold tracking-tight whitespace-nowrap">
+                  <span className="text-pdti-gradient">Baruga</span> USY
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                disabled={isRefreshing}
+                title="Muat ulang data (tanpa F5)"
+                aria-label="Muat ulang data"
+                className="p-2 rounded-xl text-[#585E75] dark:text-[#9AA1BA] hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E] hover:text-[#3E4095] dark:hover:text-[#CFA6F7] transition-colors disabled:opacity-60 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
 
             <nav className="space-y-1">
               {sidebarNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id && !(item.id === 'profil' && viewedMember);
+                const hasBellAlert = item.id === 'notifikasi' && unreadNotifCount > 0;
                 return (
                   <button
                     key={item.id}
@@ -1208,18 +1317,29 @@ export default function App() {
                     }`}
                   >
                     <span className="flex items-center gap-3">
-                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="relative inline-flex items-center justify-center shrink-0">
+                        {hasBellAlert && (
+                          <span
+                            className={`pointer-events-none absolute -inset-1.5 rounded-full bell-alert-halo ${
+                              active ? 'bg-white/35' : 'bg-[#C62C90]/30'
+                            }`}
+                          />
+                        )}
+                        <Icon className={`relative w-4 h-4 shrink-0 ${hasBellAlert ? 'bell-alert-ring' : ''}`} />
+                        {hasBellAlert && (
+                          <span
+                            className={`absolute -top-2 -right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ring-2 ${
+                              active
+                                ? 'bg-white text-[#C62C90] ring-[#673A94]'
+                                : 'bg-[#C62C90] text-white ring-white dark:ring-[#121520]'
+                            }`}
+                          >
+                            {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                          </span>
+                        )}
+                      </span>
                       {item.label}
                     </span>
-                    {item.id === 'notifikasi' && unreadNotifCount > 0 && (
-                      <span
-                        className={`text-xs font-mono tabular-nums ${
-                          active ? 'text-white' : 'text-[#C62C90] dark:text-[#F095CE]'
-                        }`}
-                      >
-                        {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
-                      </span>
-                    )}
                     {item.id === 'profil' && adminPendingCount > 0 && (
                       <span
                         className={`text-xs font-mono tabular-nums ${
@@ -1333,7 +1453,17 @@ export default function App() {
             </span>
           </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+              aria-label="Muat ulang data"
+              title="Muat ulang data"
+              className="p-2 rounded-lg text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1348,10 +1478,13 @@ export default function App() {
                   : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
               }`}
             >
-              <Bell className="w-4 h-4" />
               {unreadNotifCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#C62C90] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                <span className="pointer-events-none absolute inset-0.5 rounded-full bg-[#C62C90]/25 bell-alert-halo" />
+              )}
+              <Bell className={`relative w-4 h-4 ${unreadNotifCount > 0 ? 'bell-alert-ring' : ''}`} />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#C62C90] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ring-2 ring-white dark:ring-[#121520]">
+                  {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
                 </span>
               )}
             </button>
@@ -1408,6 +1541,39 @@ export default function App() {
             >
               <X className="w-3.5 h-3.5" />
             </button>
+          </div>
+        )}
+
+        {/* Pull-to-refresh floating indicator & refresh confirmation toast */}
+        {(pullDistance > 12 || isRefreshing) && (
+          <div
+            className="fixed left-1/2 -translate-x-1/2 lg:left-[calc(50%+8rem)] z-40 pointer-events-none transition-transform duration-150"
+            style={{ top: `${Math.min(72, 16 + pullDistance * 0.5)}px` }}
+          >
+            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white dark:bg-[#181C2B] border border-[#DCE0EC] dark:border-[#2E344A] shadow-md text-xs font-semibold text-[#3E4095] dark:text-[#CFA6F7]">
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+                style={
+                  isRefreshing ? undefined : { transform: `rotate(${Math.min(320, pullDistance * 4)}deg)` }
+                }
+              />
+              <span>
+                {isRefreshing
+                  ? 'Memuat ulang...'
+                  : pullDistance >= PULL_THRESHOLD
+                  ? 'Lepas untuk muat ulang'
+                  : 'Tarik untuk muat ulang'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {refreshToast && !isRefreshing && (
+          <div className="fixed top-16 lg:top-5 left-1/2 -translate-x-1/2 lg:left-[calc(50%+8rem)] z-40 pointer-events-none">
+            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#111322] dark:bg-white text-white dark:text-[#111322] shadow-md text-xs font-semibold">
+              <RefreshCw className="w-3 h-3" />
+              Halaman diperbarui
+            </div>
           </div>
         )}
 

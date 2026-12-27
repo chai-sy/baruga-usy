@@ -99,7 +99,7 @@ export async function resolveAndSendMentionNotifications(params: {
 
   const sentIds = new Set<string>();
 
-  // 1. Campus-wide @usy / @civitasakademikausy (Rektor, WR I-IV, dev-01)
+  // 1. Campus-wide @usy / @civitasakademikausy (hanya Rektor & WR I-IV)
   if (hasCampusTag && canExecBroadcast) {
     const recipients = allUsers
       .filter((u) => u.verificationStatus === 'verified' && u.claimStatus !== 'unclaimed')
@@ -116,7 +116,7 @@ export async function resolveAndSendMentionNotifications(params: {
     });
   }
 
-  // 2. Staff & Lecturers only @sejawat (Rektor, WR I-IV, dev-01)
+  // 2. Staff & Lecturers only @sejawat (hanya Rektor & WR I-IV)
   if (hasColleagueTag && canExecBroadcast) {
     const recipients = allUsers
       .filter(

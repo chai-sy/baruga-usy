@@ -11,6 +11,8 @@ export interface MentionSuggestion {
   isBroadcast?: boolean;
 }
 
+export const MIN_MENTION_QUERY_LENGTH = 3;
+
 export function buildMentionSuggestions(params: {
   query: string;
   currentUser: UserProfile;
@@ -20,6 +22,7 @@ export function buildMentionSuggestions(params: {
 }): MentionSuggestion[] {
   const { query, currentUser, users, allowAllTag, allTagHint } = params;
   const q = query.trim().toLowerCase();
+  if (q.length < MIN_MENTION_QUERY_LENGTH) return [];
   const list: MentionSuggestion[] = [];
 
   if (allowAllTag) {
@@ -61,14 +64,18 @@ export function buildMentionSuggestions(params: {
     });
   }
 
-  const filtered = q
-    ? list.filter(
-        (item) =>
-          item.label.toLowerCase().includes(q) ||
-          item.insert.toLowerCase().includes(q) ||
-          item.hint.toLowerCase().includes(q)
-      )
-    : list;
+  const filtered = list.filter((item) => {
+    const labelMatch = item.label.toLowerCase().includes(q);
+    const insertMatch = item.insert.toLowerCase().includes(q);
+    if (item.isBroadcast) {
+      const extraMatch =
+        item.key === '__usy' && 'civitasakademikausy'.includes(q)
+          ? true
+          : item.key === '__all' && 'all'.includes(q);
+      return labelMatch || insertMatch || extraMatch;
+    }
+    return labelMatch || insertMatch;
+  });
 
   return filtered.slice(0, 7);
 }
@@ -96,6 +103,7 @@ interface MentionPopoverProps {
   allTagHint?: string;
   onSelect: (nextText: string) => void;
   position?: 'above' | 'below';
+  minChars?: number;
 }
 
 export function MentionPopover({
@@ -106,20 +114,24 @@ export function MentionPopover({
   allTagHint,
   onSelect,
   position = 'below',
+  minChars = MIN_MENTION_QUERY_LENGTH,
 }: MentionPopoverProps) {
   const active = getActiveMentionQuery(text);
+  const query = active?.query ?? '';
+  const meetsMinLength = Boolean(active && query.trim().length >= minChars);
+
   const suggestions = useMemo(() => {
-    if (!active) return [];
+    if (!meetsMinLength) return [];
     return buildMentionSuggestions({
-      query: active.query,
+      query,
       currentUser,
       users,
       allowAllTag,
       allTagHint,
     });
-  }, [active?.query, currentUser, users, allowAllTag, allTagHint]);
+  }, [meetsMinLength, query, currentUser, users, allowAllTag, allTagHint]);
 
-  if (!active || suggestions.length === 0) return null;
+  if (!meetsMinLength || suggestions.length === 0) return null;
 
   return (
     <div

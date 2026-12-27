@@ -14,7 +14,9 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  BadgeCheck,
   Bookmark,
+  ChevronRight,
   CornerDownRight,
   ExternalLink,
   Flag,
@@ -339,20 +341,27 @@ export function PostCard({
   });
   const linkedPage =
     post.pageId && pages ? pages.find((p) => p.id === post.pageId) : undefined;
+  const pageDisplayName = linkedPage?.name || post.pageName || '';
+  const hasPageContext = Boolean(post.pageId && pageDisplayName);
   const isPostedAsPage = Boolean(
-    isUnitPost && linkedPage && post.postedAsLabel === linkedPage.name
+    hasPageContext && isUnitPost && post.postedAsLabel === pageDisplayName
   );
-  const pageLogoUrl = isPostedAsPage ? linkedPage?.photoUrl || '' : '';
+  const isMemberPostToPage = hasPageContext && !isPostedAsPage;
+  const pageLogoUrl = linkedPage?.photoUrl || '';
   const authorOnline = Boolean(
     !isUnitPost && presenceMap && isUserOnline(presenceMap[post.authorId])
   );
-  const handleAuthorClick = () => {
+  const handleOpenPageClick = () => {
+    if (!post.pageId) return;
     if (!currentUser || onRequireAuth) {
-      onRequireAuth?.('melihat profil civitas');
+      onRequireAuth?.('membuka Laman kampus');
       return;
     }
-    if (isPostedAsPage && linkedPage && onOpenPage) {
-      onOpenPage(linkedPage.id);
+    onOpenPage?.(post.pageId);
+  };
+  const handleOpenAuthorProfileClick = () => {
+    if (!currentUser || onRequireAuth) {
+      onRequireAuth?.('melihat profil civitas');
       return;
     }
     if (onOpenProfile) {
@@ -360,6 +369,13 @@ export function PostCard({
     } else if (onStartDm && post.authorId !== currentUser.uid) {
       onStartDm(post.authorId, post.authorName);
     }
+  };
+  const handleAuthorClick = () => {
+    if (isPostedAsPage) {
+      handleOpenPageClick();
+      return;
+    }
+    handleOpenAuthorProfileClick();
   };
 
   return (
@@ -374,45 +390,74 @@ export function PostCard({
       {/* Responsive 2-line author header: full width on mobile, compact menu frees ~70px */}
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2.5 sm:gap-3 flex-1 min-w-0">
-          {pageLogoUrl && linkedPage ? (
-            <button
-              type="button"
-              onClick={handleAuthorClick}
-              title={`Buka Laman ${linkedPage.name}`}
-              className="rounded-full shrink-0 cursor-pointer hover:opacity-90 transition-opacity mt-0.5"
-            >
-              <PageAvatar
-                name={linkedPage.name}
-                accent={linkedPage.accent}
-                photoUrl={pageLogoUrl}
-                roundedClassName="rounded-full"
-                className="w-9 h-9 sm:w-10 sm:h-10"
-                textClassName="text-xs"
-              />
-            </button>
+          {isMemberPostToPage ? (
+            <div className="relative shrink-0 mr-1 mb-0.5 mt-0.5">
+              <button
+                type="button"
+                onClick={handleOpenPageClick}
+                title={`Buka Laman ${pageDisplayName}`}
+                className="block rounded-xl cursor-pointer hover:opacity-90 transition-opacity"
+              >
+                <PageAvatar
+                  name={pageDisplayName}
+                  accent={linkedPage?.accent || 'indigo'}
+                  photoUrl={pageLogoUrl}
+                  roundedClassName="rounded-xl"
+                  className="w-9 h-9 sm:w-10 sm:h-10"
+                  textClassName="text-xs"
+                />
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenAuthorProfileClick}
+                title={`Lihat profil ${post.authorName}`}
+                className="absolute -bottom-1 -right-1.5 rounded-full ring-2 ring-white dark:ring-[#151824] bg-white dark:bg-[#151824] cursor-pointer hover:scale-105 transition-transform"
+              >
+                <UserAvatar
+                  name={isUnitPost ? post.postedAsLabel || post.authorName : post.authorName}
+                  role={post.authorRole}
+                  photoUrl={isUnitPost ? '' : authorPhotoUrl}
+                  variant={isUnitPost ? 'pdti-gradient' : 'default'}
+                  className="w-5 h-5 sm:w-6 sm:h-6"
+                  textClassName="text-[9px]"
+                />
+              </button>
+            </div>
+          ) : isPostedAsPage ? (
+            isPdtiUnit && !pageLogoUrl ? (
+              <button
+                type="button"
+                onClick={handleOpenPageClick}
+                title={`Buka Laman ${pageDisplayName}`}
+                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shrink-0 flex items-center justify-center bg-white dark:bg-[#1E2233] border border-[#E4E7F0] dark:border-[#2C3247] p-1.5 hover:border-[#673A94]/50 transition-colors cursor-pointer mt-0.5"
+              >
+                <img src={LOGO_PDTI} alt={pageDisplayName} className="w-full h-full object-contain" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleOpenPageClick}
+                title={`Buka Laman ${pageDisplayName}`}
+                className="rounded-xl shrink-0 cursor-pointer hover:opacity-90 transition-opacity mt-0.5"
+              >
+                <PageAvatar
+                  name={pageDisplayName}
+                  accent={linkedPage?.accent || 'indigo'}
+                  photoUrl={pageLogoUrl}
+                  roundedClassName="rounded-xl"
+                  className="w-9 h-9 sm:w-10 sm:h-10"
+                  textClassName="text-xs"
+                />
+              </button>
+            )
           ) : isPdtiUnit ? (
             <button
               type="button"
               onClick={handleAuthorClick}
-              title={isPostedAsPage && linkedPage ? `Buka Laman ${linkedPage.name}` : `Lihat profil ${post.authorName}`}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full shrink-0 flex items-center justify-center bg-white dark:bg-[#1E2233] border border-[#E4E7F0] dark:border-[#2C3247] p-1.5 hover:border-[#673A94]/50 transition-colors cursor-pointer mt-0.5"
+              title={`Lihat profil ${post.authorName}`}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shrink-0 flex items-center justify-center bg-white dark:bg-[#1E2233] border border-[#E4E7F0] dark:border-[#2C3247] p-1.5 hover:border-[#673A94]/50 transition-colors cursor-pointer mt-0.5"
             >
               <img src={LOGO_PDTI} alt={post.postedAsLabel} className="w-full h-full object-contain" />
-            </button>
-          ) : isPostedAsPage && linkedPage ? (
-            <button
-              type="button"
-              onClick={handleAuthorClick}
-              title={`Buka Laman ${linkedPage.name}`}
-              className="rounded-full shrink-0 cursor-pointer hover:opacity-90 transition-opacity mt-0.5"
-            >
-              <PageAvatar
-                name={linkedPage.name}
-                accent={linkedPage.accent}
-                roundedClassName="rounded-full"
-                className="w-9 h-9 sm:w-10 sm:h-10"
-                textClassName="text-xs"
-              />
             </button>
           ) : (
             <button
@@ -433,24 +478,75 @@ export function PostCard({
           )}
 
           <div className="flex-1 min-w-0 space-y-0.5">
-            {/* Line 1: Author/Unit name + relative time */}
-            <div className="flex items-baseline gap-x-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={handleAuthorClick}
-                className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline truncate cursor-pointer text-left"
-              >
-                {isUnitPost ? post.postedAsLabel : post.authorName}
-              </button>
-              <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] tabular-nums shrink-0">
-                &middot; {formatRelativeTime(post.createdAt)}
-              </span>
-            </div>
+            {/* Line 1: Official Laman OR Author > Laman OR regular Author + relative time */}
+            {isMemberPostToPage ? (
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleOpenAuthorProfileClick}
+                  className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer text-left"
+                >
+                  {isUnitPost ? post.postedAsLabel : post.authorName}
+                </button>
+                <ChevronRight
+                  className="w-3.5 h-3.5 text-[#8F96B2] dark:text-[#6E758F] shrink-0"
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  onClick={handleOpenPageClick}
+                  className="inline-flex items-center gap-1 text-sm font-bold leading-snug text-[#3E4095] dark:text-[#C7CCFF] hover:text-[#673A94] dark:hover:text-[#E5C9FF] hover:underline cursor-pointer text-left min-w-0"
+                >
+                  <span className="truncate max-w-[200px] sm:max-w-none">{pageDisplayName}</span>
+                  {linkedPage?.isOfficial && (
+                    <BadgeCheck className="w-3.5 h-3.5 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
+                  )}
+                </button>
+                <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] tabular-nums shrink-0">
+                  &middot; {formatRelativeTime(post.createdAt)}
+                </span>
+              </div>
+            ) : isPostedAsPage ? (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleOpenPageClick}
+                  className="inline-flex items-center gap-1 text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline min-w-0 cursor-pointer text-left"
+                >
+                  <span className="truncate">{pageDisplayName}</span>
+                  {linkedPage?.isOfficial && (
+                    <BadgeCheck className="w-4 h-4 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
+                  )}
+                </button>
+                <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] tabular-nums shrink-0">
+                  &middot; {formatRelativeTime(post.createdAt)}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-baseline gap-x-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleAuthorClick}
+                  className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline truncate cursor-pointer text-left"
+                >
+                  {isUnitPost ? post.postedAsLabel : post.authorName}
+                </button>
+                <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] tabular-nums shrink-0">
+                  &middot; {formatRelativeTime(post.createdAt)}
+                </span>
+              </div>
+            )}
 
             {/* Line 2: Role + Prodi / "oleh <Nama>" + Category (wraps naturally, never clips "oleh ...") */}
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug text-[#69708A] dark:text-[#8F96B2]">
               <span className="font-medium text-[#3E4095] dark:text-[#A8ADF7]">
-                {isUnitPost ? 'Unit Resmi' : authorIdentity.primary}
+                {isPostedAsPage
+                  ? linkedPage?.isOfficial
+                    ? 'Laman Resmi'
+                    : linkedPage?.category || 'Laman'
+                  : isUnitPost
+                  ? 'Unit Resmi'
+                  : authorIdentity.primary}
               </span>
               {isUnitPost ? (
                 <>
@@ -459,13 +555,7 @@ export function PostCard({
                     oleh{' '}
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!currentUser || onRequireAuth) {
-                          onRequireAuth?.('melihat profil civitas');
-                          return;
-                        }
-                        onOpenProfile?.(post.authorId, post.authorName);
-                      }}
+                      onClick={handleOpenAuthorProfileClick}
                       className="font-semibold text-[#4F556D] dark:text-[#C7CCE0] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer text-left"
                     >
                       {post.authorName}
@@ -598,22 +688,6 @@ export function PostCard({
           )}
         </div>
       </div>
-
-      {post.pageId && post.pageName && (
-        <button
-          type="button"
-          onClick={() => {
-            if (!currentUser || onRequireAuth) {
-              onRequireAuth?.('membuka Laman kampus');
-              return;
-            }
-            onOpenPage?.(post.pageId);
-          }}
-          className="text-xs font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:underline cursor-pointer"
-        >
-          Di Laman: {post.pageName}
-        </button>
-      )}
 
       {confirmDelete && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#FDF0F8] dark:bg-[#C62C90]/15 border border-[#C62C90]/25 text-xs">
@@ -941,7 +1015,7 @@ export function PostCard({
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
                 placeholder={
-                  replyTarget ? `Balas ${replyTarget.replyToName}...` : 'Tulis komentar (ketik @ untuk tag)...'
+                  replyTarget ? `Balas ${replyTarget.replyToName}...` : 'Tulis komentar (ketik @ + 3 huruf)...'
                 }
                 className="flex-1 min-w-0 px-3.5 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40"
               />

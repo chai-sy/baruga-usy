@@ -33,9 +33,11 @@ export function isPostExpired(post: Pick<PostItem, 'createdAt' | 'expiresAt'>, n
 
 export function isExecutiveLeader(profile?: { role?: string; isAdmin?: boolean; staffUnit?: string } | null): boolean {
   if (!profile) return false;
-  if (hasAdminAccess(profile)) return true;
-  const unit = (profile.staffUnit || '').toLowerCase();
-  return /\b(rektor|wakil rektor|warek)\b/.test(unit);
+  if (profile.role !== 'dosen' && profile.role !== 'staf') return false;
+  const unit = (profile.staffUnit || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return /^(rektor|wakil rektor( (i|ii|iii|iv|[1-4]))?|warek( (i|ii|iii|iv|[1-4]))?|wr( (i|ii|iii|iv|[1-4]))?)$/.test(
+    unit
+  );
 }
 
 export function getShortProdiName(studyProgram: string): string {
@@ -416,6 +418,10 @@ export const DEFAULT_OFFICIAL_PAGES: DefaultPagePreset[] = [
     managersOnly: true,
   },
 ];
+
+export function hasPageManagers(page?: { managerIds?: string[] } | null): boolean {
+  return Boolean(page && Array.isArray(page.managerIds) && page.managerIds.length > 0);
+}
 
 export function isPageManager(
   page?: { creatorId?: string; managerIds?: string[] } | null,

@@ -766,7 +766,7 @@ export function ChatView({
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={
                     activeChat.type === 'group'
-                      ? 'Tulis pesan (ketik @semua atau @nama)...'
+                      ? 'Tulis pesan (ketik @semua atau @ + 3 huruf)...'
                       : 'Tulis pesan...'
                   }
                   className="flex-1 min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/35"

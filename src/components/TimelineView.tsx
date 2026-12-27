@@ -276,8 +276,8 @@ export function TimelineView({
               onChange={(e) => setContent(e.target.value)}
               placeholder={
                 isExecutiveLeader(currentUser)
-                  ? 'Bagikan info resmi (ketik @usy, @sejawat, atau @nama)...'
-                  : 'Bagikan info kuliah, pertanyaan tugas, atau ketik @ untuk tag...'
+                  ? 'Bagikan info resmi (ketik @usy, @sejawat, atau @ + 3 huruf)...'
+                  : 'Bagikan info kuliah, pertanyaan tugas, atau ketik @ + 3 huruf...'
               }
               className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40 resize-none"
             />

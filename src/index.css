@@ -24,6 +24,7 @@
 
   body {
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
   }
 }
 
@@ -219,9 +220,55 @@
   animation: pdti-halo-glow 3.2s ease-in-out infinite;
 }
 
+@keyframes baruga-bell-ring {
+  0%, 55%, 100% {
+    transform: rotate(0deg);
+  }
+  8% {
+    transform: rotate(15deg);
+  }
+  16% {
+    transform: rotate(-13deg);
+  }
+  24% {
+    transform: rotate(10deg);
+  }
+  32% {
+    transform: rotate(-8deg);
+  }
+  40% {
+    transform: rotate(5deg);
+  }
+  48% {
+    transform: rotate(-3deg);
+  }
+}
+
+@keyframes baruga-bell-halo {
+  0%, 100% {
+    transform: scale(0.88);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.75;
+  }
+}
+
+.bell-alert-ring {
+  transform-origin: 50% 10%;
+  animation: baruga-bell-ring 2.6s ease-in-out infinite;
+}
+
+.bell-alert-halo {
+  animation: baruga-bell-halo 1.9s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pdti-online-ring,
-  .pdti-online-glow {
+  .pdti-online-glow,
+  .bell-alert-ring,
+  .bell-alert-halo {
     animation: none !important;
     opacity: 0.85 !important;
   }
@@ -230,4 +277,3 @@
     transition-duration: 0.01ms !important;
   }
 }
-
