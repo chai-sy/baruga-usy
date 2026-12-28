@@ -6,6 +6,7 @@ import {
   ACCENT_SWATCHES,
   CLASS_GROUPS,
   formatClassLabel,
+  formatStudyProgramLabel,
   GRADE_POINTS,
   makeSafeId,
   STUDY_PROGRAMS,
@@ -484,7 +485,13 @@ export function AcademicView({
                   </div>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className={
+                  reminderPref.mode === 'custom_time'
+                    ? 'grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto sm:items-center'
+                    : 'w-full sm:w-auto'
+                }
+              >
                 <SelectDropdown
                   value={reminderPref.mode}
                   onChange={(v) =>
@@ -495,7 +502,8 @@ export function AcademicView({
                   }
                   size="sm"
                   ariaLabel="Atur Pengingat Kelas"
-                  buttonClassName="bg-[#FAFBFD] dark:bg-[#0F121D]"
+                  className="w-full sm:w-44"
+                  buttonClassName="bg-[#FAFBFD] dark:bg-[#0F121D] h-9 w-full"
                   options={[
                     { value: 'off', label: 'Nonaktif' },
                     { value: '24h', label: '1 hari sebelum' },
@@ -515,7 +523,7 @@ export function AcademicView({
                         specificTime: e.target.value || '19:00',
                       })
                     }
-                    className="px-2.5 py-1.5 text-xs font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#FAFBFD] dark:bg-[#0F121D]"
+                    className="h-9 w-full sm:w-28 px-2.5 text-xs font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#FAFBFD] dark:bg-[#0F121D]"
                   />
                 )}
               </div>
@@ -526,7 +534,7 @@ export function AcademicView({
             <div className="bg-[#3E4095]/[0.06] dark:bg-[#3E4095]/20 border border-[#3E4095]/20 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="text-xs text-[#2D2F73] dark:text-[#D5D8FF] leading-snug">
                 <span className="font-bold">Sinkronisasi Jadwal Dosen:</span>{' '}
-                Menampilkan jadwal {formatClassLabel(currentUser.studyProgram, currentUser.classGroup || 'A')}
+                Menampilkan jadwal {formatClassLabel(formatStudyProgramLabel(currentUser.studyProgram), currentUser.classGroup || 'A')}
                 {currentUser.batchYear ? ` · Angkatan ${currentUser.batchYear}` : ''}.
               </div>
               <div className="flex items-center gap-2 shrink-0">

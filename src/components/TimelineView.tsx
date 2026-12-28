@@ -5,7 +5,7 @@ import {
   setDoc,
   Timestamp,
 } from 'firebase/firestore';
-import { Link2, PenLine, Search, Send, X } from 'lucide-react';
+import { ArrowLeft, Hash, Link2, PenLine, Search, Send, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   hasAdminAccess,
@@ -38,6 +38,14 @@ interface TimelineViewProps {
   posts: PostItem[];
   loading: boolean;
   hasMore: boolean;
+  searchTerm?: string;
+  onSearchChange?: (q: string) => void;
+  activeHashtag?: string;
+  onHashtagChange?: (tag: string) => void;
+  focusedPost?: PostItem | null;
+  loadingFocusedPost?: boolean;
+  highlightedCommentId?: string;
+  onSelectPost?: (post: PostItem | null) => void;
   onLoadMore: () => Promise<void>;
   onPostCreated: (post: PostItem) => void;
   onPostDeleted: (postId: string) => void;
@@ -62,6 +70,14 @@ export function TimelineView({
   posts,
   loading,
   hasMore,
+  searchTerm = '',
+  onSearchChange,
+  activeHashtag = '',
+  onHashtagChange,
+  focusedPost = null,
+  loadingFocusedPost = false,
+  highlightedCommentId = '',
+  onSelectPost,
   onLoadMore,
   onPostCreated,
   onPostDeleted,
@@ -87,7 +103,6 @@ export function TimelineView({
     ? 'PDTI USY'
     : '';
   const [filter, setFilter] = useState<'Semua' | 'Diikuti' | PostCategory>('Semua');
-  const [searchTerm, setSearchTerm] = useState('');
   const [composerOpen, setComposerOpen] = useState(false);
 
   const [content, setContent] = useState('');
@@ -106,6 +121,7 @@ export function TimelineView({
 
   const filteredPosts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
+    const tag = activeHashtag.trim().toLowerCase().replace(/^#/, '');
     return posts
       .filter((p) => !isPostExpired(p))
       .filter((p) => {
@@ -114,6 +130,10 @@ export function TimelineView({
         } else if (filter !== 'Semua' && p.category !== filter) {
           return false;
         }
+        if (tag) {
+          const tagRegex = new RegExp(`#${tag}(?![a-zA-Z0-9_])`, 'i');
+          if (!tagRegex.test(p.content)) return false;
+        }
         if (q) {
           const hay = `${p.content} ${p.authorName} ${p.postedAsLabel || ''} ${p.authorStudyProgram} ${p.pageName} ${p.category}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -121,7 +141,12 @@ export function TimelineView({
         return true;
       })
       .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
-  }, [posts, filter, followedPageIds, searchTerm]);
+  }, [posts, filter, followedPageIds, searchTerm, activeHashtag]);
+
+  const handleHashtagClick = (tag: string) => {
+    onSelectPost?.(null);
+    onHashtagChange?.(tag);
+  };
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -198,9 +223,56 @@ export function TimelineView({
     }
   };
 
+  // Focused single-post view (opened from notification deep-link or "Buka" button)
+  if (focusedPost || loadingFocusedPost) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => onSelectPost?.(null)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-sm font-semibold text-[#111322] dark:text-[#F1F3FA] hover:border-[#673A94]/45 transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Kembali ke Linimasa
+          </button>
+        </div>
+
+        {loadingFocusedPost && !focusedPost ? (
+          <div className="h-44 rounded-2xl bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] animate-pulse p-5" />
+        ) : focusedPost ? (
+          <PostCard
+            post={focusedPost}
+            currentUser={currentUser}
+            allUsers={allUsers}
+            pages={pages}
+            presenceMap={presenceMap}
+            isLiked={likedPostIds.has(focusedPost.id)}
+            userReaction={userReactions?.[focusedPost.id] || null}
+            isBookmarked={bookmarkedPostIds.has(focusedPost.id)}
+            focused
+            highlightedCommentId={highlightedCommentId}
+            onHashtagClick={handleHashtagClick}
+            onToggleLike={onToggleLike}
+            onReact={onReact}
+            onToggleBookmark={onToggleBookmark}
+            onDeleted={(postId) => {
+              onPostDeleted(postId);
+              onSelectPost?.(null);
+            }}
+            onUpdated={onPostUpdated}
+            onOpenPage={onOpenPage}
+            onStartDm={onStartDm}
+            onOpenProfile={onOpenProfile}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
-      {/* Header & Search */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">Beranda Kampus</h1>
@@ -276,8 +348,10 @@ export function TimelineView({
               onChange={(e) => setContent(e.target.value)}
               placeholder={
                 isExecutiveLeader(currentUser)
-                  ? 'Bagikan info resmi (ketik @usy, @sejawat, atau @ + 3 huruf)...'
-                  : 'Bagikan info kuliah, pertanyaan tugas, atau ketik @ + 3 huruf...'
+                  ? 'Info resmi (@usy, @sejawat, @s1manajemen, #tagar)...'
+                  : currentUser.role === 'dosen' || currentUser.role === 'staf'
+                  ? 'Bagikan info (@d3keperawatan2025, @mahasiswa, #tagar)...'
+                  : 'Bagikan info kuliah, tugas, @nama, atau #tagar...'
               }
               className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40 resize-none"
             />
@@ -289,7 +363,7 @@ export function TimelineView({
             />
           </div>
           <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
-            Kiriman tersimpan selama {POST_LIFETIME_DAYS} hari. Untuk memposting di Laman tertentu, silakan buka Laman tersebut.
+            Kiriman tersimpan selama {POST_LIFETIME_DAYS} hari. Gunakan <strong>#tagar</strong> agar mudah dicari. Untuk memposting di Laman tertentu, silakan buka Laman tersebut.
           </p>
 
           <div className="max-w-xs">
@@ -358,18 +432,40 @@ export function TimelineView({
         </form>
       )}
 
-      {/* Search & Category Tabs */}
+      {/* Active Search / Hashtag Filter Chips + Category Tabs */}
       <div className="space-y-2.5">
-        <div className="relative">
-          <Search className="w-4 h-4 text-[#69708A] absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Cari kiriman, penulis, atau prodi..."
-            className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl border border-[#E4E7F0] dark:border-[#262B3D] bg-white dark:bg-[#151824] focus:outline-none focus:ring-2 focus:ring-[#673A94]/30"
-          />
-        </div>
+        {(searchTerm.trim() || activeHashtag.trim()) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {activeHashtag.trim() && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#3E4095]/10 dark:bg-[#673A94]/25 border border-[#3E4095]/25 text-xs font-semibold text-[#3E4095] dark:text-[#CFA6F7]">
+                <Hash className="w-3.5 h-3.5" />
+                {activeHashtag.replace(/^#/, '')}
+                <button
+                  type="button"
+                  onClick={() => onHashtagChange?.('')}
+                  aria-label="Hapus filter tagar"
+                  className="ml-0.5 hover:text-[#C62C90] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </span>
+            )}
+            {searchTerm.trim() && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#151824] border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-semibold text-[#111322] dark:text-[#F1F3FA]">
+                <Search className="w-3.5 h-3.5 text-[#69708A]" />
+                “{searchTerm.trim()}”
+                <button
+                  type="button"
+                  onClick={() => onSearchChange?.('')}
+                  aria-label="Hapus pencarian"
+                  className="ml-0.5 text-[#69708A] hover:text-[#C62C90] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5 pb-1">
           {(['Semua', 'Diikuti', ...POST_CATEGORIES] as const).map((item) => (
@@ -429,6 +525,8 @@ export function TimelineView({
               isLiked={likedPostIds.has(post.id)}
               userReaction={userReactions?.[post.id] || null}
               isBookmarked={bookmarkedPostIds.has(post.id)}
+              onOpenPost={onSelectPost ? (p) => onSelectPost(p) : undefined}
+              onHashtagClick={handleHashtagClick}
               onToggleLike={onToggleLike}
               onReact={onReact}
               onToggleBookmark={onToggleBookmark}

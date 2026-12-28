@@ -1,6 +1,15 @@
 import React, { useMemo } from 'react';
-import { isExecutiveLeader, roleLabel } from '../lib/constants';
-import { makeMentionToken } from '../lib/notifications';
+import {
+  isExecutiveLeader,
+  makeProdiMentionSlug,
+  roleLabel,
+  STUDY_PROGRAMS,
+} from '../lib/constants';
+import {
+  canUseAudienceMentions,
+  isAudienceMentionToken,
+  makeMentionToken,
+} from '../lib/notifications';
 import { UserProfile } from '../types';
 
 export interface MentionSuggestion {
@@ -11,7 +20,7 @@ export interface MentionSuggestion {
   isBroadcast?: boolean;
 }
 
-export const MIN_MENTION_QUERY_LENGTH = 3;
+export const MIN_MENTION_QUERY_LENGTH = 2;
 
 export function buildMentionSuggestions(params: {
   query: string;
@@ -21,7 +30,7 @@ export function buildMentionSuggestions(params: {
   allTagHint?: string;
 }): MentionSuggestion[] {
   const { query, currentUser, users, allowAllTag, allTagHint } = params;
-  const q = query.trim().toLowerCase();
+  const q = query.trim().toLowerCase().replace(/[._-]/g, '');
   if (q.length < MIN_MENTION_QUERY_LENGTH) return [];
   const list: MentionSuggestion[] = [];
 
@@ -40,16 +49,74 @@ export function buildMentionSuggestions(params: {
       key: '__usy',
       insert: 'usy',
       label: '@usy',
-      hint: 'Beritahu seluruh civitas akademika USY',
+      hint: 'Seluruh civitas akademika USY',
       isBroadcast: true,
     });
     list.push({
       key: '__sejawat',
       insert: 'sejawat',
       label: '@sejawat',
-      hint: 'Beritahu semua dosen & tendik',
+      hint: 'Semua dosen & tendik USY',
       isBroadcast: true,
     });
+  }
+
+  if (canUseAudienceMentions(currentUser)) {
+    list.push(
+      {
+        key: '__role_mahasiswa',
+        insert: 'mahasiswa',
+        label: '@mahasiswa',
+        hint: 'Semua mahasiswa terverifikasi',
+        isBroadcast: true,
+      },
+      {
+        key: '__role_dosen',
+        insert: 'dosen',
+        label: '@dosen',
+        hint: 'Semua dosen terverifikasi',
+        isBroadcast: true,
+      },
+      {
+        key: '__role_tendik',
+        insert: 'tendik',
+        label: '@tendik',
+        hint: 'Semua tendik terverifikasi',
+        isBroadcast: true,
+      }
+    );
+
+    const typedYear = q.match(/(20\d{2})$/)?.[1] || '';
+    const currentYear = new Date().getFullYear();
+
+    for (const sp of STUDY_PROGRAMS) {
+      const slug = makeProdiMentionSlug(sp);
+      if (!slug) continue;
+      list.push({
+        key: `__prodi_${slug}`,
+        insert: slug,
+        label: `@${slug}`,
+        hint: `${sp} (dosen & mhs)`,
+        isBroadcast: true,
+      });
+      if (typedYear && q.startsWith(slug.slice(0, Math.min(slug.length, 6)))) {
+        list.push({
+          key: `__prodi_${slug}_${typedYear}`,
+          insert: `${slug}${typedYear}`,
+          label: `@${slug}${typedYear}`,
+          hint: `${sp} angkatan ${typedYear}`,
+          isBroadcast: true,
+        });
+      } else if (slug.includes(q) || sp.toLowerCase().replace(/\s+/g, '').includes(q)) {
+        list.push({
+          key: `__prodi_${slug}_${currentYear}`,
+          insert: `${slug}${currentYear}`,
+          label: `@${slug}${currentYear}`,
+          hint: `${sp} angkatan ${currentYear}`,
+          isBroadcast: true,
+        });
+      }
+    }
   }
 
   for (const u of users) {
@@ -65,23 +132,23 @@ export function buildMentionSuggestions(params: {
   }
 
   const filtered = list.filter((item) => {
-    const labelMatch = item.label.toLowerCase().includes(q);
-    const insertMatch = item.insert.toLowerCase().includes(q);
+    const labelClean = item.label.toLowerCase().replace(/[._-]/g, '');
+    const insertClean = item.insert.toLowerCase();
+    const hintClean = item.hint.toLowerCase();
     if (item.isBroadcast) {
       const extraMatch =
-        item.key === '__usy' && 'civitasakademikausy'.includes(q)
-          ? true
-          : item.key === '__all' && 'all'.includes(q);
-      return labelMatch || insertMatch || extraMatch;
+        (item.key === '__usy' && 'civitasakademikausy'.includes(q)) ||
+        (item.key === '__all' && 'all'.includes(q));
+      return labelClean.includes(q) || insertClean.includes(q) || hintClean.includes(q) || extraMatch;
     }
-    return labelMatch || insertMatch;
+    return labelClean.includes(q) || insertClean.includes(q);
   });
 
-  return filtered.slice(0, 7);
+  return filtered.slice(0, 8);
 }
 
 export function getActiveMentionQuery(text: string): { start: number; query: string } | null {
-  const match = text.match(/(?:^|\s)@([a-zA-Z0-9._-]{0,30})$/);
+  const match = text.match(/(?:^|\s)@([a-zA-Z0-9._-]{0,36})$/);
   if (!match) return null;
   const query = match[1] || '';
   const atIndex = text.lastIndexOf('@');
@@ -135,7 +202,7 @@ export function MentionPopover({
 
   return (
     <div
-      className={`absolute left-0 right-0 z-40 rounded-xl border border-[#DCE0EC] dark:border-[#2E344A] bg-white dark:bg-[#171B29] shadow-lg shadow-[#111322]/12 dark:shadow-black/50 p-1 max-h-56 overflow-y-auto ${
+      className={`absolute left-0 right-0 z-40 rounded-xl border border-[#DCE0EC] dark:border-[#2E344A] bg-white dark:bg-[#171B29] shadow-lg shadow-[#111322]/12 dark:shadow-black/50 p-1 max-h-60 overflow-y-auto ${
         position === 'above' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
       }`}
     >
@@ -156,9 +223,9 @@ export function MentionPopover({
                 : 'text-[#111322] dark:text-[#F1F3FA]'
             }`}
           >
-            {item.isBroadcast ? item.label : item.label}
+            {item.label}
           </span>
-          <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] shrink-0 truncate max-w-[160px]">
+          <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] shrink-0 truncate max-w-[180px]">
             {item.hint}
           </span>
         </button>
@@ -168,22 +235,24 @@ export function MentionPopover({
 }
 
 /**
- * Renders text safely with highlighted @mentions and clickable https:// external URLs.
+ * Renders text safely with highlighted @mentions, clickable #hashtags, and external https:// URLs.
  */
 export function RichTextWithMentionsAndLinks({
   text,
   users,
   onOpenProfile,
+  onHashtagClick,
   inverse = false,
 }: {
   text: string;
   users?: UserProfile[];
   onOpenProfile?: (uid: string, fallbackName?: string) => void;
+  onHashtagClick?: (tag: string) => void;
   inverse?: boolean;
 }) {
   const tokens = useMemo(() => {
-    const regex = /(https?:\/\/[^\s<>()]+|@[a-zA-Z0-9._-]{2,40})/g;
-    const parts: Array<{ type: 'text' | 'url' | 'mention'; value: string }> = [];
+    const regex = /(https?:\/\/[^\s<>()]+|@[a-zA-Z0-9._-]{2,40}|#[a-zA-Z0-9_]{2,40})/g;
+    const parts: Array<{ type: 'text' | 'url' | 'mention' | 'hashtag'; value: string }> = [];
     let last = 0;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
@@ -193,6 +262,8 @@ export function RichTextWithMentionsAndLinks({
       const val = match[0];
       if (val.startsWith('http://') || val.startsWith('https://')) {
         parts.push({ type: 'url', value: val });
+      } else if (val.startsWith('#')) {
+        parts.push({ type: 'hashtag', value: val });
       } else {
         parts.push({ type: 'mention', value: val });
       }
@@ -224,9 +295,34 @@ export function RichTextWithMentionsAndLinks({
             </a>
           );
         }
+        if (tok.type === 'hashtag') {
+          const cleanTag = tok.value.slice(1).toLowerCase();
+          if (onHashtagClick && !inverse) {
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => onHashtagClick(cleanTag)}
+                className="font-semibold text-[#3E4095] dark:text-[#9FA5FF] hover:text-[#C62C90] dark:hover:text-[#F095CE] hover:underline cursor-pointer"
+              >
+                {tok.value}
+              </button>
+            );
+          }
+          return (
+            <span
+              key={idx}
+              className={`font-semibold ${
+                inverse ? 'text-white/95' : 'text-[#3E4095] dark:text-[#9FA5FF]'
+              }`}
+            >
+              {tok.value}
+            </span>
+          );
+        }
         if (tok.type === 'mention') {
           const cleanTok = tok.value.slice(1).toLowerCase().replace(/[._-]/g, '');
-          const isBroadcast = ['all', 'semua', 'usy', 'civitasakademikausy', 'sejawat'].includes(cleanTok);
+          const isBroadcast = isAudienceMentionToken(cleanTok);
           const matchedUser =
             !isBroadcast && users
               ? users.find((u) => {
@@ -270,3 +366,4 @@ export function RichTextWithMentionsAndLinks({
     </>
   );
 }
+

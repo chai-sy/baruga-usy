@@ -86,6 +86,14 @@ service cloud.firestore {
       );
     }
 
+    function isValidChatImageUrl(url) {
+      return url is string && url.size() <= 120000 && (
+        url == '' ||
+        (url.size() <= 500 && (url.matches('^https://.*') || url.matches('^http://.*'))) ||
+        url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
     // ---------------------------------------------------------
     // Entity Validation Blueprints
     // ---------------------------------------------------------
@@ -279,12 +287,13 @@ service cloud.firestore {
         'creatorId', 'lastMessage', 'lastSenderName', 'lastMessageAt', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'type', 'name', 'description', 'participantIds', 'participantLabels', 'hiddenBy',
+        'type', 'name', 'description', 'photoUrl', 'participantIds', 'participantLabels', 'hiddenBy',
         'creatorId', 'lastMessage', 'lastSenderName', 'lastMessageAt', 'createdAt', 'updatedAt'
       ]) &&
       data.type in ['dm', 'group'] &&
       data.name is string && data.name.size() <= 80 &&
       data.description is string && data.description.size() <= 240 &&
+      (!('photoUrl' in data) || isValidOptionalPhotoUrl(data.photoUrl)) &&
       data.participantIds is list && data.participantIds.size() >= 2 && data.participantIds.size() <= 30 &&
       data.participantIds[0] is string &&
       data.participantLabels is map &&
@@ -299,13 +308,22 @@ service cloud.firestore {
 
     function isValidChatMessage(data) {
       return data.keys().hasAll(['chatId', 'senderId', 'senderName', 'senderRole', 'text', 'linkUrl', 'createdAt']) &&
-      data.keys().hasOnly(['chatId', 'senderId', 'senderName', 'senderRole', 'text', 'linkUrl', 'createdAt']) &&
+      data.keys().hasOnly([
+        'chatId', 'senderId', 'senderName', 'senderRole', 'text', 'linkUrl',
+        'imageUrl', 'replyToId', 'replyToSender', 'replyToText', 'editedAt', 'createdAt'
+      ]) &&
       isValidId(data.chatId) &&
       isValidId(data.senderId) &&
       data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
       data.senderRole in ['mahasiswa', 'dosen', 'staf', 'admin'] &&
-      data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+      data.text is string && data.text.size() <= 1500 &&
+      (data.text.size() >= 1 || ('imageUrl' in data && data.imageUrl is string && data.imageUrl.size() > 0)) &&
       isValidOptionalUrl(data.linkUrl) &&
+      (!('imageUrl' in data) || isValidChatImageUrl(data.imageUrl)) &&
+      (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128 && (data.replyToId == '' || isValidId(data.replyToId)))) &&
+      (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 80)) &&
+      (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 200)) &&
+      (!('editedAt' in data) || data.editedAt is timestamp) &&
       data.createdAt is timestamp;
     }
 
@@ -316,7 +334,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'recipientId', 'senderId', 'senderName', 'senderRole',
-        'type', 'title', 'body', 'targetType', 'targetId', 'read', 'createdAt'
+        'type', 'title', 'body', 'targetType', 'targetId', 'commentId', 'read', 'createdAt'
       ]) &&
       isValidId(data.recipientId) &&
       isValidId(data.senderId) &&
@@ -327,6 +345,7 @@ service cloud.firestore {
       data.body is string && data.body.size() <= 240 &&
       data.targetType in ['post', 'chat', 'page', 'academic', 'profile', ''] &&
       data.targetId is string && data.targetId.size() <= 128 &&
+      (!('commentId' in data) || (data.commentId is string && data.commentId.size() <= 128 && (data.commentId == '' || isValidId(data.commentId)))) &&
       data.read is bool &&
       data.createdAt is timestamp;
     }
@@ -774,7 +793,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderName', 'lastMessageAt', 'hiddenBy', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['hiddenBy', 'updatedAt']) ||
           (existing().type == 'group' && existing().creatorId == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'participantIds', 'participantLabels', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'photoUrl', 'participantIds', 'participantLabels', 'updatedAt'])) ||
           (existing().type == 'group' &&
             existing().participantIds.size() >= 3 &&
             !(request.auth.uid in incoming().participantIds) &&
@@ -801,7 +820,18 @@ service cloud.firestore {
           incoming().senderId == request.auth.uid &&
           incoming().createdAt == request.time;
 
-        allow update: if false;
+        allow update: if isVerifiedCivitas() &&
+          isValidId(chatId) && isValidId(messageId) &&
+          existing().senderId == request.auth.uid &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
+          request.time <= existing().createdAt + duration.value(5, 'm') &&
+          isValidChatMessage(incoming()) &&
+          incoming().chatId == existing().chatId &&
+          incoming().senderId == existing().senderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().editedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt']);
+
         allow delete: if isValidId(chatId) && isValidId(messageId) && existing().senderId == request.auth.uid;
       }
     }

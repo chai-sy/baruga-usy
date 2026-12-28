@@ -40,8 +40,43 @@ export function isExecutiveLeader(profile?: { role?: string; isAdmin?: boolean; 
   );
 }
 
+export function isDevAccount(profile?: { role?: string; displayName?: string } | null): boolean {
+  if (!profile) return false;
+  return (
+    profile.role === 'admin' ||
+    (profile.displayName || '').trim().toLowerCase() === DEV_DISPLAY_NAME.toLowerCase()
+  );
+}
+
+/**
+ * Normalizes legacy study program formats (e.g. "Keperawatan (DIII)" -> "D3 Keperawatan",
+ * "Manajemen (S1)" -> "S1 Manajemen") consistently across the entire UI.
+ */
+export function formatStudyProgramLabel(studyProgram?: string): string {
+  const raw = (studyProgram || '').trim();
+  if (!raw || raw === NON_PRODI_OPTION) return raw;
+  const parenMatch = raw.match(/^(.+?)\s*\((DIII|D3|D4|DIV|S1|S2|S3)\)\s*$/i);
+  if (parenMatch) {
+    const name = parenMatch[1].trim();
+    const degRaw = parenMatch[2].toUpperCase();
+    const deg = degRaw === 'DIII' ? 'D3' : degRaw === 'DIV' ? 'D4' : degRaw;
+    return `${deg} ${name}`;
+  }
+  return raw
+    .replace(/\bDIII\b/gi, 'D3')
+    .replace(/\bDIV\b/gi, 'D4')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function makeProdiMentionSlug(studyProgram: string): string {
+  const normalized = formatStudyProgramLabel(studyProgram);
+  return normalized.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
 export function getShortProdiName(studyProgram: string): string {
-  return studyProgram.replace(/\s*\((DIII|D3|S1|S2|S3|D4)\)\s*$/i, '').trim() || studyProgram;
+  const normalized = formatStudyProgramLabel(studyProgram);
+  return normalized.replace(/^(D3|D4|S1|S2|S3)\s+/i, '').trim() || normalized;
 }
 
 export function formatClassLabel(studyProgram: string, classGroup: string): string {
@@ -166,14 +201,14 @@ export const ACCENT_SWATCHES: Record<
 };
 
 export const STUDY_PROGRAMS = [
-  'Keperawatan (DIII)',
-  'Kebidanan (DIII)',
-  'Manajemen (S1)',
-  'Hukum (S1)',
-  'Kimia (S1)',
-  'Administrasi Kesehatan (S1)',
-  'Teknik Lingkungan (S1)',
-  'Desain Komunikasi Visual (S1)',
+  'D3 Keperawatan',
+  'D3 Kebidanan',
+  'S1 Manajemen',
+  'S1 Hukum',
+  'S1 Kimia',
+  'S1 Administrasi Kesehatan',
+  'S1 Teknik Lingkungan',
+  'S1 Desain Komunikasi Visual',
 ] as const;
 
 export const NON_PRODI_OPTION = 'Unit Kampus (Non-Prodi)';
@@ -238,10 +273,16 @@ export function timelineIdentity(params: {
   studyProgram?: string;
   faculty?: string;
   staffUnit?: string;
+  displayName?: string;
 }): { primary: string; secondary: string } {
-  const { role, studyProgram = '', faculty = '', staffUnit = '' } = params;
+  const { role, studyProgram = '', faculty = '', staffUnit = '', displayName = '' } = params;
+  if (role === 'admin' || displayName.trim().toLowerCase() === DEV_DISPLAY_NAME.toLowerCase()) {
+    return { primary: 'developer account', secondary: '' };
+  }
   const cleanProdi =
-    studyProgram && studyProgram !== NON_PRODI_OPTION ? studyProgram.trim() : '';
+    studyProgram && studyProgram !== NON_PRODI_OPTION
+      ? formatStudyProgramLabel(studyProgram)
+      : '';
   const cleanFaculty = faculty?.trim() || '';
   const cleanUnit = staffUnit?.trim() || '';
 
@@ -258,7 +299,7 @@ export function timelineIdentity(params: {
     }
     return { primary: 'Staf / Tendik', secondary: cleanProdi };
   }
-  return { primary: DEV_DISPLAY_NAME, secondary: '' };
+  return { primary: 'developer account', secondary: '' };
 }
 
 export function hasAdminAccess(profile?: { role?: string; isAdmin?: boolean } | null): boolean {

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -21,6 +21,7 @@ import {
   ExternalLink,
   Flag,
   Heart,
+  Maximize2,
   MessageCircle,
   MoreVertical,
   Pin,
@@ -31,12 +32,15 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatRelativeTime,
+  formatStudyProgramLabel,
   getSafeHostname,
   hasAdminAccess,
+  isDevAccount,
   isUserOnline,
   LOGO_PDTI,
   makeSafeId,
   REACTION_EMOJIS,
+  sanitizeUrl,
   timelineIdentity,
   VALIDATION_LIMITS,
 } from '../lib/constants';
@@ -62,6 +66,10 @@ interface PostCardProps {
   isLiked: boolean;
   userReaction?: ReactionEmoji | null;
   isBookmarked: boolean;
+  focused?: boolean;
+  highlightedCommentId?: string;
+  onOpenPost?: (post: PostItem) => void;
+  onHashtagClick?: (tag: string) => void;
   onToggleLike: (post: PostItem) => Promise<void>;
   onReact?: (post: PostItem, emoji: ReactionEmoji) => Promise<void>;
   onToggleBookmark: (post: PostItem) => Promise<void>;
@@ -71,6 +79,32 @@ interface PostCardProps {
   onStartDm?: (uid: string, name: string) => void;
   onOpenProfile?: (uid: string, fallbackName?: string) => void;
   onRequireAuth?: (actionLabel: string) => void;
+}
+
+function extractYouTubeId(urlStr: string): string | null {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.replace(/^www\./, '');
+    if (host === 'youtu.be') {
+      const id = u.pathname.slice(1).split('/')[0];
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      const v = u.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const shorts = u.pathname.match(/\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/);
+      if (shorts) return shorts[1];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function extractFirstUrlFromText(text: string): string {
+  const match = text.match(/https?:\/\/[^\s<>()]+/i);
+  if (!match) return '';
+  return sanitizeUrl(match[0]);
 }
 
 const READ_MORE_CHAR_LIMIT = 260;
@@ -84,6 +118,10 @@ export function PostCard({
   isLiked,
   userReaction,
   isBookmarked,
+  focused = false,
+  highlightedCommentId = '',
+  onOpenPost,
+  onHashtagClick,
   onToggleLike,
   onReact,
   onToggleBookmark,
@@ -99,7 +137,8 @@ export function PostCard({
   const isOwner = Boolean(currentUser && currentUser.uid === post.authorId);
   const isUnitPost = Boolean(post.postedAs === 'unit' && post.postedAsLabel?.trim());
   const isPdtiUnit = Boolean(isUnitPost && post.postedAsLabel?.toLowerCase().includes('pdti'));
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(focused);
+  const [activeHighlightId, setActiveHighlightId] = useState('');
 
   const isLongContent =
     post.content.length > READ_MORE_CHAR_LIMIT || post.content.split('\n').length > 5;
@@ -138,7 +177,7 @@ export function PostCard({
       const q = query(
         collection(db, 'posts', post.id, 'comments'),
         orderBy('createdAt', 'asc'),
-        limit(80)
+        limit(focused ? 200 : 80)
       );
       const snap = await getDocs(q);
       const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CommentItem, 'id'>) }));
@@ -150,6 +189,35 @@ export function PostCard({
       setLoadingComments(false);
     }
   };
+
+  useEffect(() => {
+    if (focused) {
+      setExpanded(true);
+      setShowComments(true);
+      if (!commentsLoaded && currentUser) {
+        loadComments();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, post.id, currentUser?.uid]);
+
+  useEffect(() => {
+    if (!highlightedCommentId || !commentsLoaded || comments.length === 0) return;
+    setActiveHighlightId(highlightedCommentId);
+    const timerScroll = setTimeout(() => {
+      const el = document.getElementById(`comment-${highlightedCommentId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    const timerClear = setTimeout(() => {
+      setActiveHighlightId('');
+    }, 4500);
+    return () => {
+      clearTimeout(timerScroll);
+      clearTimeout(timerClear);
+    };
+  }, [highlightedCommentId, commentsLoaded, comments.length]);
 
   const handleToggleComments = async () => {
     if (!currentUser || onRequireAuth) {
@@ -212,7 +280,7 @@ export function PostCard({
       setCommentText('');
       setReplyTarget(null);
 
-      // Dispatch comment notification to post author + any @mentions
+      // Dispatch comment notification to post author + any @mentions (with commentId for direct deep-link)
       const snippet = clean.slice(0, 180);
       if (post.authorId !== currentUser.uid) {
         dispatchNotifications({
@@ -223,6 +291,7 @@ export function PostCard({
           body: snippet,
           targetType: 'post',
           targetId: post.id,
+          commentId,
         }).catch(() => {});
       }
       if (allUsers && allUsers.length > 0) {
@@ -232,6 +301,7 @@ export function PostCard({
           allUsers,
           targetType: 'post',
           targetId: post.id,
+          commentId,
           contextTitle: 'di komentar kiriman',
         }).catch(() => {});
       }
@@ -334,11 +404,22 @@ export function PostCard({
   const authorProfile = allUsers?.find((u) => u.uid === post.authorId);
   const authorPhotoUrl = authorProfile?.photoUrl || '';
   const authorIdentity = timelineIdentity({
+    displayName: authorProfile?.displayName || post.authorName,
     role: authorProfile?.role || post.authorRole,
-    studyProgram: authorProfile?.studyProgram || post.authorStudyProgram,
+    studyProgram: formatStudyProgramLabel(authorProfile?.studyProgram || post.authorStudyProgram),
     faculty: authorProfile?.faculty || post.authorFaculty,
     staffUnit: authorProfile?.staffUnit,
   });
+  const previewUrl = useMemo(
+    () => post.linkUrl || extractFirstUrlFromText(post.content),
+    [post.linkUrl, post.content]
+  );
+  const previewHost = useMemo(() => getSafeHostname(previewUrl), [previewUrl]);
+  const previewYouTubeId = useMemo(() => extractYouTubeId(previewUrl), [previewUrl]);
+  const previewFavicon = previewHost
+    ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(previewHost)}&sz=64`
+    : '';
+  const isAuthorDev = isDevAccount(authorProfile) || post.authorName === 'dev-01';
   const linkedPage =
     post.pageId && pages ? pages.find((p) => p.id === post.pageId) : undefined;
   const pageDisplayName = linkedPage?.name || post.pageName || '';
@@ -711,16 +792,17 @@ export function PostCard({
         </div>
       )}
 
-      {/* Content with Read More ("Selengkapnya"), safe links & clickable @mentions */}
+      {/* Content with Read More ("Selengkapnya"), safe links, clickable #hashtags & @mentions */}
       <div className="space-y-1.5">
         <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words text-[#1C2035] dark:text-[#E5E8F5]">
           <RichTextWithMentionsAndLinks
             text={displayedContent}
             users={allUsers}
             onOpenProfile={currentUser ? onOpenProfile : undefined}
+            onHashtagClick={onHashtagClick}
           />
         </p>
-        {isLongContent && (
+        {isLongContent && !focused && (
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
@@ -731,25 +813,64 @@ export function PostCard({
         )}
       </div>
 
-      {/* Optional external link (free, zero Storage cost, domain-labeled) */}
-      {post.linkUrl && (
+      {/* Rich Link Preview Card (automatic for attached linkUrl or first URL in text; zero Storage cost) */}
+      {previewUrl && (
         <a
-          href={post.linkUrl}
+          href={previewUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] hover:border-[#673A94]/40 transition-colors"
+          className="block rounded-xl overflow-hidden bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] hover:border-[#673A94]/45 transition-colors group"
         >
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[10px] font-bold uppercase tracking-wide text-[#69708A] dark:text-[#8F96B2]">
-              Tautan luar &middot; {getSafeHostname(post.linkUrl) || 'situs eksternal'}
+          {previewYouTubeId && (
+            <div className="relative aspect-video bg-black overflow-hidden">
+              <img
+                src={`https://img.youtube.com/vi/${previewYouTubeId}/hqdefault.jpg`}
+                alt={post.linkTitle || 'Pratinjau video YouTube'}
+                loading="lazy"
+                className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent flex items-center justify-center">
+                <span className="w-12 h-8 rounded-lg bg-[#C62C90]/90 text-white flex items-center justify-center text-sm font-bold shadow-md">
+                  ▶
+                </span>
+              </div>
             </div>
-            <div className="text-sm font-semibold text-[#3E4095] dark:text-[#A8ADF7] truncate">
-              {post.linkTitle || 'Buka Tautan Lampiran'}
+          )}
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+            <div className="flex items-center gap-3 min-w-0">
+              {previewFavicon && !previewYouTubeId && (
+                <div className="w-9 h-9 rounded-lg bg-white dark:bg-[#1A1E2E] border border-[#E4E7F0] dark:border-[#2C3247] flex items-center justify-center shrink-0 overflow-hidden">
+                  <img
+                    src={previewFavicon}
+                    alt=""
+                    loading="lazy"
+                    className="w-5 h-5 object-contain"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = 'none';
+                    }}
+                  />
+                </div>
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-[#69708A] dark:text-[#8F96B2] truncate">
+                  {previewYouTubeId ? 'Video YouTube' : 'Tautan luar'} &middot;{' '}
+                  {previewHost || 'situs eksternal'}
+                </div>
+                <div className="text-sm font-semibold text-[#3E4095] dark:text-[#A8ADF7] group-hover:underline truncate">
+                  {post.linkTitle || previewHost || 'Buka Tautan Lampiran'}
+                </div>
+                {!post.linkTitle && (
+                  <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                    {previewUrl}
+                  </div>
+                )}
+              </div>
             </div>
+            <ExternalLink className="w-4 h-4 shrink-0 text-[#69708A] dark:text-[#8F96B2]" />
           </div>
-          <ExternalLink className="w-4 h-4 shrink-0 text-[#69708A] dark:text-[#8F96B2]" />
         </a>
       )}
+      {isAuthorDev && !isUnitPost && null}
 
       {/* Inline report form */}
       {showReport && (
@@ -901,6 +1022,24 @@ export function PostCard({
             <span className="tabular-nums">{post.commentCount}</span>
             <span className="hidden sm:inline">Komentar</span>
           </button>
+
+          {!focused && onOpenPost && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentUser || onRequireAuth) {
+                  onRequireAuth?.('membuka kiriman');
+                  return;
+                }
+                onOpenPost(post);
+              }}
+              title="Buka kiriman penuh"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-[#585E75] dark:text-[#A4AAC2] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Buka</span>
+            </button>
+          )}
         </div>
 
         <button
@@ -934,10 +1073,20 @@ export function PostCard({
             </div>
           ) : (
             <div className="space-y-3">
-              {rootComments.map((comment) => {
+              {!focused && onOpenPost && comments.length >= 4 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPost(post)}
+                  className="w-full py-2 px-3 rounded-xl border border-dashed border-[#673A94]/35 text-xs font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:bg-[#673A94]/8 transition-colors cursor-pointer"
+                >
+                  Buka kiriman penuh untuk membaca semua {post.commentCount} komentar
+                </button>
+              )}
+              {(focused ? rootComments : rootComments.slice(-4)).map((comment) => {
                 const replies = repliesByParent.get(comment.id) || [];
                 const commentProfile = allUsers?.find((u) => u.uid === comment.authorId);
                 const commentBadge = timelineIdentity({
+                  displayName: commentProfile?.displayName || comment.authorName,
                   role: commentProfile?.role || comment.authorRole,
                   staffUnit: commentProfile?.staffUnit,
                 }).primary;
@@ -947,16 +1096,19 @@ export function PostCard({
                       comment={comment}
                       authorBadge={commentBadge}
                       users={allUsers}
+                      highlighted={activeHighlightId === comment.id}
                       canDelete={Boolean(currentUser && (isAdmin || comment.authorId === currentUser.uid))}
                       onReply={() => startReply(comment.id, comment.authorName)}
                       onDelete={() => handleDeleteComment(comment)}
                       onOpenProfile={onOpenProfile}
+                      onHashtagClick={onHashtagClick}
                     />
                     {replies.length > 0 && (
                       <div className="pl-7 space-y-2">
                         {replies.map((reply) => {
                           const replyProfile = allUsers?.find((u) => u.uid === reply.authorId);
                           const replyBadge = timelineIdentity({
+                            displayName: replyProfile?.displayName || reply.authorName,
                             role: replyProfile?.role || reply.authorRole,
                             staffUnit: replyProfile?.staffUnit,
                           }).primary;
@@ -967,10 +1119,12 @@ export function PostCard({
                               authorBadge={replyBadge}
                               users={allUsers}
                               isReply
+                              highlighted={activeHighlightId === reply.id}
                               canDelete={Boolean(currentUser && (isAdmin || reply.authorId === currentUser.uid))}
                               onReply={() => startReply(comment.id, reply.authorName)}
                               onDelete={() => handleDeleteComment(reply)}
                               onOpenProfile={onOpenProfile}
+                              onHashtagClick={onHashtagClick}
                             />
                           );
                         })}
@@ -1040,22 +1194,33 @@ function CommentRow({
   authorBadge,
   users,
   isReply,
+  highlighted,
   canDelete,
   onReply,
   onDelete,
   onOpenProfile,
+  onHashtagClick,
 }: {
   comment: CommentItem;
   authorBadge: string;
   users?: UserProfile[];
   isReply?: boolean;
+  highlighted?: boolean;
   canDelete: boolean;
   onReply: () => void;
   onDelete: () => void;
   onOpenProfile?: (uid: string, fallbackName?: string) => void;
+  onHashtagClick?: (tag: string) => void;
 }) {
   return (
-    <div className="rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] px-3 py-2.5 space-y-1">
+    <div
+      id={`comment-${comment.id}`}
+      className={`rounded-xl px-3 py-2.5 space-y-1 transition-all duration-300 ${
+        highlighted
+          ? 'bg-[#673A94]/12 dark:bg-[#673A94]/25 ring-2 ring-[#C62C90]/70 shadow-sm'
+          : 'bg-[#F6F7FA] dark:bg-[#0F121D]'
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs min-w-0">
           <button
@@ -1093,6 +1258,7 @@ function CommentRow({
           text={comment.content}
           users={users}
           onOpenProfile={onOpenProfile}
+          onHashtagClick={onHashtagClick}
         />
       </p>
       <button

@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -13,8 +14,14 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Camera,
+  Check,
+  Copy,
+  CornerUpLeft,
+  Image as ImageIcon,
   LogOut,
   MessageSquarePlus,
+  Pencil,
   Send,
   Trash2,
   Users,
@@ -29,8 +36,10 @@ import {
   timelineIdentity,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import { compressChatImageFile, readFileAsDataUrl } from '../lib/imageUtils';
 import { resolveAndSendMentionNotifications } from '../lib/notifications';
 import { ChatMessage, ChatRoom, UserPresence, UserProfile } from '../types';
+import { ImageCropModal } from './ImageCropModal';
 import { MentionPopover, RichTextWithMentionsAndLinks } from './MentionTools';
 import { UserAvatar } from './UserAvatar';
 
@@ -44,6 +53,19 @@ interface ChatViewProps {
   onChatCreated: (room: ChatRoom) => void;
   onChatDeleted: (chatId: string) => void;
   onChatUpdated: (chatId: string, patch: Partial<ChatRoom>) => void;
+  onOpenProfile?: (uid: string, fallbackName?: string) => void;
+  onMemberLoaded?: (member: UserProfile) => void;
+}
+
+const EDIT_WINDOW_MS = 5 * 60 * 1000;
+const INITIAL_MSG_LIMIT = 60;
+const MSG_PAGE_STEP = 60;
+
+function messageMillis(msg: ChatMessage): number {
+  if (msg.createdAt && typeof msg.createdAt.toMillis === 'function') {
+    return msg.createdAt.toMillis();
+  }
+  return Date.now();
 }
 
 export function ChatView({
@@ -56,26 +78,66 @@ export function ChatView({
   onChatCreated,
   onChatDeleted,
   onChatUpdated,
+  onOpenProfile,
+  onMemberLoaded,
 }: ChatViewProps) {
   const [filterType, setFilterType] = useState<'all' | 'dm' | 'group'>('all');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [msgLimit, setMsgLimit] = useState(INITIAL_MSG_LIMIT);
+  const [hasOlderMsgs, setHasOlderMsgs] = useState(false);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState('');
 
+  // Image attachment state
+  const [pendingImageUrl, setPendingImageUrl] = useState('');
+  const [imageBusy, setImageBusy] = useState(false);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+  const chatImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Reply & edit message state
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
+  const [actionSheetMsg, setActionSheetMsg] = useState<ChatMessage | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const msgContainerRef = useRef<HTMLDivElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const shouldStickBottomRef = useRef(true);
+
+  // Create room / group photo state
   const [showNewModal, setShowNewModal] = useState<'dm' | 'group' | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupDesc, setGroupDesc] = useState('');
+  const [groupPhotoUrl, setGroupPhotoUrl] = useState('');
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
   const [confirmAction, setConfirmAction] = useState<'delete' | 'leave' | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [cropState, setCropState] = useState<{ src: string; target: 'new-group' | 'edit-group' } | null>(null);
+  const newGroupPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const editGroupPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const fetchedPeersRef = useRef<Set<string>>(new Set());
 
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  // Tick every 30s so edit buttons auto-expire cleanly after 5 minutes
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     setConfirmAction(null);
+    setReplyTarget(null);
+    setEditingMsg(null);
+    setActionSheetMsg(null);
+    setPendingImageUrl('');
+    setChatError('');
+    setMsgLimit(INITIAL_MSG_LIMIT);
+    shouldStickBottomRef.current = true;
   }, [activeChatId]);
 
   const activeChat = useMemo(
@@ -83,28 +145,68 @@ export function ChatView({
     [chats, activeChatId]
   );
 
-  // Real-time listener strictly scoped ONLY to the currently open chat room (quota-efficient!)
+  // Ensure peer avatars load immediately even if a brand-new user joined or updated their photo after initial load
+  useEffect(() => {
+    if (!onMemberLoaded) return;
+    const dmPeerIds = new Set<string>();
+    for (const c of chats) {
+      if (c.type === 'dm') {
+        const other = c.participantIds.find((id) => id !== currentUser.uid);
+        if (other) dmPeerIds.add(other);
+      }
+    }
+    if (activeChat && activeChat.type === 'group') {
+      activeChat.participantIds.forEach((id) => {
+        if (id !== currentUser.uid) dmPeerIds.add(id);
+      });
+    }
+    dmPeerIds.forEach((uid) => {
+      const existing = members.find((m) => m.uid === uid);
+      if (existing && existing.photoUrl) return;
+      if (fetchedPeersRef.current.has(uid)) return;
+      fetchedPeersRef.current.add(uid);
+      getDoc(doc(db, 'users', uid))
+        .then((snap) => {
+          if (snap.exists()) {
+            onMemberLoaded(snap.data() as UserProfile);
+          }
+        })
+        .catch(() => {
+          // allow retry on next mount
+        });
+    });
+  }, [chats, activeChat?.id, members, currentUser.uid, onMemberLoaded]);
+
+  // Real-time listener strictly scoped to the LATEST messages (desc + reverse fixes the 50-message freeze bug!)
   useEffect(() => {
     if (!activeChatId) {
       setMessages([]);
+      setHasOlderMsgs(false);
       return;
     }
     setLoadingMsgs(true);
     const q = query(
       collection(db, 'chats', activeChatId, 'messages'),
-      orderBy('createdAt', 'asc'),
-      limit(50)
+      orderBy('createdAt', 'desc'),
+      limit(msgLimit)
     );
     const unsubscribe = onSnapshot(
       q,
       (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<ChatMessage, 'id'>),
-        }));
+        const list = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ChatMessage, 'id'>),
+          }))
+          .reverse();
         setMessages(list);
+        setHasOlderMsgs(snap.docs.length >= msgLimit);
         setLoadingMsgs(false);
-        setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+        if (shouldStickBottomRef.current) {
+          requestAnimationFrame(() => {
+            bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+          });
+        }
       },
       (error) => {
         setLoadingMsgs(false);
@@ -112,7 +214,7 @@ export function ChatView({
       }
     );
     return unsubscribe;
-  }, [activeChatId]);
+  }, [activeChatId, msgLimit]);
 
   const visibleChats = useMemo(
     () => chats.filter((c) => !Array.isArray(c.hiddenBy) || !c.hiddenBy.includes(currentUser.uid)),
@@ -141,11 +243,15 @@ export function ChatView({
   const chatDisplayName = (room: ChatRoom): string => {
     if (room.type === 'group') return room.name || 'Grup USY';
     const otherUid = room.participantIds.find((id) => id !== currentUser.uid);
-    return (otherUid && room.participantLabels?.[otherUid]) || 'Pesan Langsung';
+    return (
+      (otherUid && members.find((m) => m.uid === otherUid)?.displayName) ||
+      (otherUid && room.participantLabels?.[otherUid]) ||
+      'Pesan Langsung'
+    );
   };
 
   const chatAvatarPhoto = (room: ChatRoom): string => {
-    if (room.type === 'group') return '';
+    if (room.type === 'group') return room.photoUrl || '';
     const otherUid = room.participantIds.find((id) => id !== currentUser.uid);
     return otherUid ? members.find((m) => m.uid === otherUid)?.photoUrl || '' : '';
   };
@@ -167,7 +273,68 @@ export function ChatView({
     const pres = presenceMap?.[otherUid];
     if (isUserOnline(pres)) return 'Aktif sekarang';
     if (pres?.lastSeenAt) return `Terakhir aktif ${formatRelativeTime(pres.lastSeenAt)}`;
-    return 'Pesan langsung privat';
+    return 'Ketuk untuk lihat profil';
+  };
+
+  const canEditMessage = (msg: ChatMessage): boolean => {
+    if (msg.senderId !== currentUser.uid) return false;
+    if (!msg.createdAt || typeof msg.createdAt.toMillis !== 'function') return true;
+    return nowTick - msg.createdAt.toMillis() <= EDIT_WINDOW_MS;
+  };
+
+  const handlePickGroupPhoto = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    target: 'new-group' | 'edit-group'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setChatError('');
+    try {
+      const raw = await readFileAsDataUrl(file);
+      setCropState({ src: raw, target });
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Gagal membaca gambar.');
+    }
+  };
+
+  const handleConfirmGroupCrop = async (croppedDataUrl: string) => {
+    const target = cropState?.target;
+    setCropState(null);
+    if (!target) return;
+    if (target === 'new-group') {
+      setGroupPhotoUrl(croppedDataUrl);
+      return;
+    }
+    if (!activeChat || activeChat.type !== 'group' || activeChat.creatorId !== currentUser.uid) return;
+    try {
+      await updateDoc(doc(db, 'chats', activeChat.id), {
+        photoUrl: croppedDataUrl,
+        updatedAt: serverTimestamp(),
+      });
+      onChatUpdated(activeChat.id, { photoUrl: croppedDataUrl });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `chats/${activeChat.id}`);
+      setChatError('Gagal memperbarui foto grup.');
+    }
+  };
+
+  const handlePickChatImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImageBusy(true);
+    setChatError('');
+    try {
+      const compressed = await compressChatImageFile(file);
+      setPendingImageUrl(compressed);
+      setEditingMsg(null);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Gagal memproses gambar.');
+    } finally {
+      setImageBusy(false);
+    }
   };
 
   const handleStartDm = async (target: UserProfile) => {
@@ -192,6 +359,7 @@ export function ChatView({
         type: 'dm' as const,
         name: '',
         description: '',
+        photoUrl: '',
         participantIds: [currentUser.uid, target.uid].sort(),
         participantLabels: {
           [currentUser.uid]: currentUser.displayName,
@@ -242,6 +410,7 @@ export function ChatView({
         type: 'group' as const,
         name: cleanName,
         description: groupDesc.trim().slice(0, VALIDATION_LIMITS.chatDescMax),
+        photoUrl: groupPhotoUrl || '',
         participantIds: ids,
         participantLabels: labels,
         creatorId: currentUser.uid,
@@ -263,6 +432,7 @@ export function ChatView({
       });
       setGroupName('');
       setGroupDesc('');
+      setGroupPhotoUrl('');
       setSelectedUids([]);
       setShowNewModal(null);
       onSelectChat(roomId);
@@ -276,13 +446,47 @@ export function ChatView({
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeChat) return;
+    setChatError('');
     const clean = draft.trim().slice(0, VALIDATION_LIMITS.messageMax);
-    if (!clean) return;
+
+    // Edit mode (within 5 minutes)
+    if (editingMsg) {
+      if (!canEditMessage(editingMsg)) {
+        setChatError('Batas waktu edit 5 menit sudah lewat.');
+        setEditingMsg(null);
+        setDraft('');
+        return;
+      }
+      if (!clean && !editingMsg.imageUrl) {
+        setChatError('Teks pesan tidak boleh kosong.');
+        return;
+      }
+      setSending(true);
+      try {
+        await updateDoc(doc(db, 'chats', activeChat.id, 'messages', editingMsg.id), {
+          text: clean,
+          editedAt: serverTimestamp(),
+        });
+        setEditingMsg(null);
+        setDraft('');
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `chats/${activeChat.id}/messages/${editingMsg.id}`);
+        setChatError('Gagal menyimpan perubahan (mungkin batas 5 menit sudah lewat).');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    if (!clean && !pendingImageUrl) return;
+    shouldStickBottomRef.current = true;
     setSending(true);
     try {
       const msgId = makeSafeId('m');
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'chats', activeChat.id, 'messages', msgId), {
+      const replyPreview = replyTarget
+        ? (replyTarget.text || (replyTarget.imageUrl ? '📷 Gambar' : '')).slice(0, 180)
+        : '';
+      const payload: Record<string, unknown> = {
         chatId: activeChat.id,
         senderId: currentUser.uid,
         senderName: currentUser.displayName,
@@ -290,33 +494,49 @@ export function ChatView({
         text: clean,
         linkUrl: '',
         createdAt: serverTimestamp(),
-      });
+      };
+      if (pendingImageUrl) payload.imageUrl = pendingImageUrl;
+      if (replyTarget) {
+        payload.replyToId = replyTarget.id;
+        payload.replyToSender = replyTarget.senderName.slice(0, 80);
+        payload.replyToText = replyPreview;
+      }
+
+      const lastSummary = clean ? clean.slice(0, 180) : '📷 Mengirim gambar';
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'chats', activeChat.id, 'messages', msgId), payload);
       batch.update(doc(db, 'chats', activeChat.id), {
-        lastMessage: clean.slice(0, 180),
+        lastMessage: lastSummary,
         lastSenderName: currentUser.displayName,
         lastMessageAt: serverTimestamp(),
         hiddenBy: [],
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+
       setDraft('');
+      setPendingImageUrl('');
+      setReplyTarget(null);
       onChatUpdated(activeChat.id, {
-        lastMessage: clean.slice(0, 180),
+        lastMessage: lastSummary,
         lastSenderName: currentUser.displayName,
         hiddenBy: [],
       });
 
-      resolveAndSendMentionNotifications({
-        text: clean,
-        sender: currentUser,
-        allUsers: members,
-        targetType: 'chat',
-        targetId: activeChat.id,
-        contextTitle: activeChat.type === 'group' ? `di grup ${activeChat.name}` : 'di pesan',
-        chatRoom: activeChat,
-      }).catch(() => {});
+      if (clean) {
+        resolveAndSendMentionNotifications({
+          text: clean,
+          sender: currentUser,
+          allUsers: members,
+          targetType: 'chat',
+          targetId: activeChat.id,
+          contextTitle: activeChat.type === 'group' ? `di grup ${activeChat.name}` : 'di pesan',
+          chatRoom: activeChat,
+        }).catch(() => {});
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `chats/${activeChat.id}/messages`);
+      setChatError('Gagal mengirim pesan. Periksa koneksi lalu coba lagi.');
     } finally {
       setSending(false);
     }
@@ -366,15 +586,71 @@ export function ChatView({
     }
   };
 
+  const startReply = (msg: ChatMessage) => {
+    setEditingMsg(null);
+    setReplyTarget(msg);
+    setActionSheetMsg(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const startEdit = (msg: ChatMessage) => {
+    if (!canEditMessage(msg)) return;
+    setReplyTarget(null);
+    setPendingImageUrl('');
+    setEditingMsg(msg);
+    setDraft(msg.text || '');
+    setActionSheetMsg(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const copyMessageText = async (msg: ChatMessage) => {
+    if (!msg.text) return;
+    try {
+      await navigator.clipboard.writeText(msg.text);
+      setCopiedId(msg.id);
+      window.setTimeout(() => setCopiedId((cur) => (cur === msg.id ? null : cur)), 1400);
+    } catch {
+      // ignore clipboard errors
+    }
+    setActionSheetMsg(null);
+  };
+
+  const startLongPress = (msg: ChatMessage) => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      setActionSheetMsg(msg);
+    }, 420);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
   const toggleMember = (uid: string) => {
     setSelectedUids((prev) =>
       prev.includes(uid) ? prev.filter((id) => id !== uid) : prev.length < 29 ? [...prev, uid] : prev
     );
   };
 
+  const scrollToMessage = (msgId: string) => {
+    const el = document.getElementById(`chat_msg_${msgId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('ring-2', 'ring-[#C62C90]');
+    window.setTimeout(() => el.classList.remove('ring-2', 'ring-[#C62C90]'), 1300);
+  };
+
+  const isCreatorOfActiveGroup = Boolean(
+    activeChat && activeChat.type === 'group' && activeChat.creatorId === currentUser.uid
+  );
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Header stays visible on desktop and on mobile chat list; hidden when a mobile chat is maximized */}
+      <div className={`flex-wrap items-center justify-between gap-2 ${activeChat ? 'hidden lg:flex' : 'flex'}`}>
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">Pesan</h1>
           <p className="text-xs sm:text-sm text-[#585E75] dark:text-[#9AA1BA]">
@@ -386,6 +662,7 @@ export function ChatView({
             type="button"
             onClick={() => {
               setMemberSearch('');
+              setGroupPhotoUrl('');
               setShowNewModal('dm');
             }}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] text-xs font-semibold cursor-pointer"
@@ -397,6 +674,7 @@ export function ChatView({
             type="button"
             onClick={() => {
               setMemberSearch('');
+              setGroupPhotoUrl('');
               setShowNewModal('group');
             }}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
@@ -421,15 +699,42 @@ export function ChatView({
             </div>
 
             {showNewModal === 'group' && (
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  maxLength={VALIDATION_LIMITS.chatNameMax}
-                  value={groupName}
-                  onChange={(e) => setGroupName(e.target.value)}
-                  placeholder="Nama grup (mis. Kelas Basis Data A)"
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
-                />
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => newGroupPhotoInputRef.current?.click()}
+                    title="Pasang foto grup"
+                    className="relative group shrink-0 cursor-pointer"
+                  >
+                    <UserAvatar
+                      name={groupName || 'G'}
+                      photoUrl={groupPhotoUrl}
+                      variant="pdti-gradient"
+                      className="w-12 h-12"
+                    />
+                    <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-white dark:bg-[#151824] border border-[#DCE0EC] dark:border-[#2C3247] flex items-center justify-center text-[#673A94] dark:text-[#CFA6F7]">
+                      <Camera className="w-3 h-3" />
+                    </span>
+                  </button>
+                  <input
+                    ref={newGroupPhotoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => handlePickGroupPhoto(e, 'new-group')}
+                    className="hidden"
+                  />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <input
+                      type="text"
+                      maxLength={VALIDATION_LIMITS.chatNameMax}
+                      value={groupName}
+                      onChange={(e) => setGroupName(e.target.value)}
+                      placeholder="Nama grup (mis. Kelas Basis Data A)"
+                      className="w-full px-3 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
+                    />
+                  </div>
+                </div>
                 <input
                   type="text"
                   maxLength={VALIDATION_LIMITS.chatDescMax}
@@ -488,6 +793,7 @@ export function ChatView({
                                 studyProgram: member.studyProgram,
                                 faculty: member.faculty,
                                 staffUnit: member.staffUnit,
+                                displayName: member.displayName,
                               });
                               return id.secondary ? `${id.primary} · ${id.secondary}` : id.primary;
                             })()}
@@ -519,15 +825,15 @@ export function ChatView({
         </div>
       )}
 
-      {/* Split Workspace: desktop 2-pane, mobile stack */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[480px]">
+      {/* Split Workspace: desktop 2-pane, mobile maximized full-height active conversation */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:h-[calc(100dvh-10.5rem)] lg:min-h-[500px]">
         {/* Chat List */}
         <div
-          className={`lg:col-span-4 bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-3 flex flex-col gap-3 ${
+          className={`lg:col-span-4 bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-3 flex flex-col gap-3 lg:h-full lg:overflow-hidden ${
             activeChat ? 'hidden lg:flex' : 'flex'
           }`}
         >
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F0F2F7] dark:bg-[#0F121D]">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F0F2F7] dark:bg-[#0F121D] shrink-0">
             {([
               ['all', 'Semua'],
               ['dm', 'Pribadi'],
@@ -548,7 +854,7 @@ export function ChatView({
             ))}
           </div>
 
-          <div className="flex-1 space-y-1 overflow-y-auto">
+          <div className="flex-1 space-y-1 overflow-y-auto min-h-0">
             {filteredChats.length === 0 ? (
               <div className="py-10 px-3 text-center text-xs text-[#69708A] dark:text-[#8F96B2]">
                 Belum ada percakapan. Klik <strong>Pesan Baru</strong> atau <strong>Grup Baru</strong> untuk mulai mengobrol.
@@ -595,10 +901,12 @@ export function ChatView({
           </div>
         </div>
 
-        {/* Active Conversation */}
+        {/* Active Conversation — maximized fullscreen overlay on mobile, right pane on desktop */}
         <div
-          className={`lg:col-span-8 bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl flex flex-col overflow-hidden ${
-            activeChat ? 'flex min-h-[70vh] lg:min-h-[480px]' : 'hidden lg:flex'
+          className={`lg:col-span-8 bg-white dark:bg-[#151824] lg:border border-[#E4E7F0] dark:border-[#262B3D] lg:rounded-2xl flex flex-col overflow-hidden ${
+            activeChat
+              ? 'fixed inset-0 z-40 lg:static lg:z-auto lg:h-full'
+              : 'hidden lg:flex lg:h-full'
           }`}
         >
           {!activeChat ? (
@@ -608,36 +916,85 @@ export function ChatView({
             </div>
           ) : (
             <>
-              <div className="px-4 py-3 border-b border-[#EFF1F6] dark:border-[#212638] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
+              {/* Pinned conversation header */}
+              <div className="px-3.5 sm:px-4 py-3 border-b border-[#EFF1F6] dark:border-[#212638] flex items-center justify-between gap-2 bg-white dark:bg-[#151824] shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => onSelectChat(null)}
-                    className="lg:hidden p-1.5 -ml-1.5 rounded-lg text-[#585E75] cursor-pointer shrink-0"
+                    aria-label="Kembali ke daftar pesan"
+                    className="lg:hidden p-2 -ml-1 rounded-xl text-[#454B63] dark:text-[#C7CCE0] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer shrink-0"
                   >
-                    <ArrowLeft className="w-4 h-4" />
+                    <ArrowLeft className="w-5 h-5" />
                   </button>
-                  <UserAvatar
-                    name={chatDisplayName(activeChat)}
-                    photoUrl={chatAvatarPhoto(activeChat)}
-                    variant={activeChat.type === 'group' ? 'pdti-gradient' : 'default'}
-                    isOnline={activeChat.type === 'dm' && presenceMap ? isRoomPeerOnline(activeChat) : undefined}
-                    className="w-9 h-9"
-                  />
-                  <div className="min-w-0">
-                    <div className="font-bold text-sm truncate">{chatDisplayName(activeChat)}</div>
-                    <div
-                      className={`text-xs truncate ${
-                        activeChat.type === 'dm' && isRoomPeerOnline(activeChat)
-                          ? 'text-pdti-gradient font-semibold'
-                          : 'text-[#69708A] dark:text-[#8F96B2]'
-                      }`}
+
+                  {isCreatorOfActiveGroup ? (
+                    <button
+                      type="button"
+                      onClick={() => editGroupPhotoInputRef.current?.click()}
+                      title="Ubah foto grup"
+                      className="relative shrink-0 cursor-pointer"
                     >
-                      {activeChat.type === 'group'
-                        ? `${activeChat.participantIds.length} anggota${activeChat.description ? ` · ${activeChat.description}` : ''}`
-                        : getRoomPeerStatusText(activeChat)}
-                    </div>
-                  </div>
+                      <UserAvatar
+                        name={chatDisplayName(activeChat)}
+                        photoUrl={chatAvatarPhoto(activeChat)}
+                        variant="pdti-gradient"
+                        className="w-9 h-9"
+                      />
+                      <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white dark:bg-[#151824] border border-[#DCE0EC] dark:border-[#2C3247] flex items-center justify-center text-[#673A94] dark:text-[#CFA6F7]">
+                        <Camera className="w-2.5 h-2.5" />
+                      </span>
+                      <input
+                        ref={editGroupPhotoInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => handlePickGroupPhoto(e, 'edit-group')}
+                        className="hidden"
+                      />
+                    </button>
+                  ) : (
+                    <UserAvatar
+                      name={chatDisplayName(activeChat)}
+                      photoUrl={chatAvatarPhoto(activeChat)}
+                      variant={activeChat.type === 'group' ? 'pdti-gradient' : 'default'}
+                      isOnline={activeChat.type === 'dm' && presenceMap ? isRoomPeerOnline(activeChat) : undefined}
+                      className="w-9 h-9 shrink-0"
+                    />
+                  )}
+
+                  {(() => {
+                    const otherUid = getOtherUid(activeChat);
+                    const clickable = Boolean(otherUid && onOpenProfile);
+                    const content = (
+                      <>
+                        <div className={`font-bold text-sm truncate ${clickable ? 'group-hover:underline' : ''}`}>
+                          {chatDisplayName(activeChat)}
+                        </div>
+                        <div
+                          className={`text-[11px] truncate ${
+                            activeChat.type === 'dm' && isRoomPeerOnline(activeChat)
+                              ? 'text-pdti-gradient font-semibold'
+                              : 'text-[#69708A] dark:text-[#8F96B2]'
+                          }`}
+                        >
+                          {activeChat.type === 'group'
+                            ? `${activeChat.participantIds.length} anggota${activeChat.description ? ` · ${activeChat.description}` : ''}`
+                            : getRoomPeerStatusText(activeChat)}
+                        </div>
+                      </>
+                    );
+                    return clickable ? (
+                      <button
+                        type="button"
+                        onClick={() => otherUid && onOpenProfile?.(otherUid, chatDisplayName(activeChat))}
+                        className="group min-w-0 text-left flex-1 cursor-pointer"
+                      >
+                        {content}
+                      </button>
+                    ) : (
+                      <div className="min-w-0 flex-1">{content}</div>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
@@ -669,7 +1026,7 @@ export function ChatView({
               </div>
 
               {confirmAction && (
-                <div className="px-4 py-2.5 bg-[#FDF0F8] dark:bg-[#C62C90]/15 border-b border-[#C62C90]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="px-4 py-2.5 bg-[#FDF0F8] dark:bg-[#C62C90]/15 border-b border-[#C62C90]/25 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                   <span className="font-medium text-[#8C1D64] dark:text-[#F4A6D6]">
                     {confirmAction === 'leave'
                       ? 'Keluar dari grup ini?'
@@ -702,7 +1059,30 @@ export function ChatView({
                 </div>
               )}
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-2.5 max-h-[58vh]">
+              {/* Scrollable message list */}
+              <div
+                ref={msgContainerRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  shouldStickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+                }}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 py-3 space-y-2.5 bg-[#FAFBFD] dark:bg-[#10131F]"
+              >
+                {hasOlderMsgs && !loadingMsgs && (
+                  <div className="flex justify-center pb-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        shouldStickBottomRef.current = false;
+                        setMsgLimit((prev) => prev + MSG_PAGE_STEP);
+                      }}
+                      className="px-3 py-1 rounded-full border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#181C2B] text-[11px] font-semibold text-[#3E4095] dark:text-[#C7CCFF] hover:bg-[#F0F2F7] cursor-pointer"
+                    >
+                      Muat pesan lebih lama
+                    </button>
+                  </div>
+                )}
+
                 {loadingMsgs ? (
                   <div className="text-xs text-[#69708A] text-center py-8">Memuat pesan...</div>
                 ) : messages.length === 0 ? (
@@ -712,28 +1092,104 @@ export function ChatView({
                 ) : (
                   messages.map((msg) => {
                     const mine = msg.senderId === currentUser.uid;
+                    const editable = canEditMessage(msg);
                     return (
-                      <div key={msg.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
+                      <div
+                        key={msg.id}
+                        id={`chat_msg_${msg.id}`}
+                        className={`group flex flex-col rounded-xl transition-all ${mine ? 'items-end' : 'items-start'}`}
+                      >
                         {!mine && activeChat.type === 'group' && (
-                          <span className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2] mb-0.5 px-1">
+                          <button
+                            type="button"
+                            onClick={() => onOpenProfile?.(msg.senderId, msg.senderName)}
+                            className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2] hover:underline mb-0.5 px-1 cursor-pointer"
+                          >
                             {msg.senderName}
-                          </span>
+                          </button>
                         )}
-                        <div
-                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed break-words ${
-                            mine
-                              ? 'bg-pdti-gradient text-white'
-                              : 'bg-[#F0F2F7] dark:bg-[#1E2233] text-[#111322] dark:text-[#F1F3FA]'
-                          }`}
-                        >
-                          <RichTextWithMentionsAndLinks
-                            text={msg.text}
-                            users={members}
-                            inverse={mine}
-                          />
+                        <div className={`flex items-end gap-1.5 max-w-[88%] ${mine ? 'flex-row-reverse' : 'flex-row'}`}>
+                          <div
+                            onTouchStart={() => startLongPress(msg)}
+                            onTouchEnd={cancelLongPress}
+                            onTouchMove={cancelLongPress}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setActionSheetMsg(msg);
+                            }}
+                            className={`rounded-2xl px-3.5 py-2 text-sm leading-relaxed break-words select-text ${
+                              mine
+                                ? 'bg-pdti-gradient text-white rounded-br-md'
+                                : 'bg-white dark:bg-[#1C2132] text-[#111322] dark:text-[#F1F3FA] border border-[#E6E9F2] dark:border-[#282E42] rounded-bl-md'
+                            }`}
+                          >
+                            {/* Quoted reply */}
+                            {msg.replyToId && (
+                              <button
+                                type="button"
+                                onClick={() => scrollToMessage(msg.replyToId!)}
+                                className={`block w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 text-[11px] leading-snug cursor-pointer ${
+                                  mine
+                                    ? 'bg-white/15 border-white/75 text-white/95'
+                                    : 'bg-[#F3F4F9] dark:bg-[#121625] border-[#673A94] text-[#4F556D] dark:text-[#C7CCE0]'
+                                }`}
+                              >
+                                <div className="font-bold truncate">{msg.replyToSender || 'Pesan'}</div>
+                                <div className="truncate opacity-85">{msg.replyToText || '…'}</div>
+                              </button>
+                            )}
+
+                            {/* Attached image */}
+                            {msg.imageUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setLightboxImageUrl(msg.imageUrl || null)}
+                                className="block mb-1.5 rounded-xl overflow-hidden max-w-[240px] sm:max-w-[280px] cursor-zoom-in"
+                              >
+                                <img
+                                  src={msg.imageUrl}
+                                  alt="Gambar pesan"
+                                  className="w-full h-auto max-h-72 object-cover"
+                                />
+                              </button>
+                            )}
+
+                            {msg.text && (
+                              <RichTextWithMentionsAndLinks
+                                text={msg.text}
+                                users={members}
+                                onOpenProfile={onOpenProfile}
+                                inverse={mine}
+                              />
+                            )}
+                          </div>
+
+                          {/* Desktop quick actions on hover */}
+                          <div className="hidden sm:flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startReply(msg)}
+                              title="Balas pesan"
+                              className="p-1 rounded-lg text-[#69708A] hover:text-[#3E4095] hover:bg-[#ECEEF5] dark:hover:bg-[#1E2233] cursor-pointer"
+                            >
+                              <CornerUpLeft className="w-3.5 h-3.5" />
+                            </button>
+                            {editable && (
+                              <button
+                                type="button"
+                                onClick={() => startEdit(msg)}
+                                title="Ubah pesan (maks 5 menit)"
+                                className="p-1 rounded-lg text-[#69708A] hover:text-[#673A94] hover:bg-[#ECEEF5] dark:hover:bg-[#1E2233] cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <span className="text-[10px] text-[#8E95AE] mt-0.5 px-1 tabular-nums">
+                        <span className="text-[10px] text-[#8E95AE] mt-0.5 px-1 tabular-nums flex items-center gap-1">
                           {formatRelativeTime(msg.createdAt)}
+                          {msg.editedAt && <span className="italic">· diedit</span>}
+                          {copiedId === msg.id && <span className="text-[#1D7A58] font-semibold">· Disalin</span>}
                         </span>
                       </div>
                     );
@@ -742,9 +1198,73 @@ export function ChatView({
                 <div ref={bottomRef} />
               </div>
 
+              {/* Error banner */}
+              {chatError && (
+                <div className="px-4 py-1.5 bg-[#FDF0F8] dark:bg-[#C62C90]/15 text-[11px] font-medium text-[#A8207A] dark:text-[#F4A6D6] flex items-center justify-between gap-2 shrink-0">
+                  <span>{chatError}</span>
+                  <button type="button" onClick={() => setChatError('')} className="cursor-pointer">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Reply / Edit / Image preview bar */}
+              {(replyTarget || editingMsg || pendingImageUrl) && (
+                <div className="px-3.5 py-2 border-t border-[#EFF1F6] dark:border-[#212638] bg-[#F6F7FA] dark:bg-[#0F121D] flex items-center justify-between gap-2 shrink-0">
+                  {editingMsg ? (
+                    <div className="flex items-center gap-2 min-w-0 text-xs">
+                      <Pencil className="w-3.5 h-3.5 text-[#673A94] dark:text-[#CFA6F7] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#673A94] dark:text-[#CFA6F7]">Mengubah pesan (batas 5 menit)</div>
+                        <div className="text-[11px] text-[#69708A] truncate">{editingMsg.text || 'Gambar'}</div>
+                      </div>
+                    </div>
+                  ) : replyTarget ? (
+                    <div className="flex items-center gap-2 min-w-0 text-xs">
+                      <CornerUpLeft className="w-3.5 h-3.5 text-[#3E4095] dark:text-[#A8ADF7] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#3E4095] dark:text-[#A8ADF7] truncate">
+                          Membalas {replyTarget.senderName}
+                        </div>
+                        <div className="text-[11px] text-[#69708A] truncate">
+                          {replyTarget.text || (replyTarget.imageUrl ? '📷 Gambar' : '')}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <img
+                        src={pendingImageUrl}
+                        alt="Pratinjau lampiran"
+                        className="w-11 h-11 rounded-lg object-cover border border-[#DCE0EC] dark:border-[#2C3247]"
+                      />
+                      <span className="text-xs font-medium text-[#585E75] dark:text-[#AEB4CC] truncate">
+                        Gambar siap dikirim
+                      </span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editingMsg) {
+                        setEditingMsg(null);
+                        setDraft('');
+                      }
+                      setReplyTarget(null);
+                      setPendingImageUrl('');
+                    }}
+                    aria-label="Batalkan"
+                    className="p-1.5 rounded-lg text-[#69708A] hover:bg-white dark:hover:bg-[#1E2233] cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Composer */}
               <form
                 onSubmit={handleSendMessage}
-                className="relative p-3 border-t border-[#EFF1F6] dark:border-[#212638] flex items-center gap-2"
+                className="relative px-3 py-2.5 sm:p-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-[#EFF1F6] dark:border-[#212638] bg-white dark:bg-[#151824] flex items-center gap-2 shrink-0"
               >
                 <MentionPopover
                   text={draft}
@@ -759,31 +1279,134 @@ export function ChatView({
                   position="above"
                   onSelect={setDraft}
                 />
+                {!editingMsg && (
+                  <>
+                    <input
+                      ref={chatImageInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handlePickChatImage}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={imageBusy || sending}
+                      onClick={() => chatImageInputRef.current?.click()}
+                      title="Kirim gambar"
+                      aria-label="Kirim gambar"
+                      className="p-2.5 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
                 <input
+                  ref={inputRef}
                   type="text"
                   maxLength={VALIDATION_LIMITS.messageMax}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={
-                    activeChat.type === 'group'
-                      ? 'Tulis pesan (ketik @semua atau @ + 3 huruf)...'
+                    editingMsg
+                      ? 'Perbaiki teks pesan...'
+                      : activeChat.type === 'group'
+                      ? 'Tulis pesan (@semua atau @ + 3 huruf)...'
                       : 'Tulis pesan...'
                   }
                   className="flex-1 min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/35"
                 />
                 <button
                   type="submit"
-                  disabled={sending || !draft.trim()}
-                  aria-label="Kirim pesan"
+                  disabled={sending || (!draft.trim() && !pendingImageUrl)}
+                  aria-label={editingMsg ? 'Simpan perubahan' : 'Kirim pesan'}
                   className="p-2.5 rounded-xl bg-pdti-gradient text-white disabled:opacity-50 cursor-pointer shrink-0"
                 >
-                  <Send className="w-4 h-4" />
+                  {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
                 </button>
               </form>
             </>
           )}
         </div>
       </div>
+
+      {/* Mobile / Context Menu Action Sheet (Reply, Edit within 5 min, Copy) */}
+      {actionSheetMsg && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-3 sm:p-4"
+          onClick={() => setActionSheetMsg(null)}
+        >
+          <div
+            className="w-full max-w-xs bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-2 space-y-1 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3 py-2 text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate border-b border-[#EFF1F6] dark:border-[#212638]">
+              {actionSheetMsg.senderName}: {actionSheetMsg.text || '📷 Gambar'}
+            </div>
+            <button
+              type="button"
+              onClick={() => startReply(actionSheetMsg)}
+              className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold hover:bg-[#F3F4F9] dark:hover:bg-[#1E2233] cursor-pointer"
+            >
+              <CornerUpLeft className="w-4 h-4 text-[#3E4095] dark:text-[#A8ADF7]" />
+              Balas Pesan
+            </button>
+            {canEditMessage(actionSheetMsg) && (
+              <button
+                type="button"
+                onClick={() => startEdit(actionSheetMsg)}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold hover:bg-[#F3F4F9] dark:hover:bg-[#1E2233] cursor-pointer"
+              >
+                <Pencil className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7]" />
+                Ubah Pesan (5 mnt)
+              </button>
+            )}
+            {actionSheetMsg.text && (
+              <button
+                type="button"
+                onClick={() => copyMessageText(actionSheetMsg)}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold hover:bg-[#F3F4F9] dark:hover:bg-[#1E2233] cursor-pointer"
+              >
+                <Copy className="w-4 h-4 text-[#585E75] dark:text-[#9AA1BA]" />
+                Salin Teks
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Image Lightbox */}
+      {lightboxImageUrl && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/90 flex items-center justify-center p-4"
+          onClick={() => setLightboxImageUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImageUrl(null)}
+            aria-label="Tutup gambar"
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={lightboxImageUrl}
+            alt="Gambar pesan"
+            className="max-w-full max-h-[90vh] rounded-xl object-contain"
+          />
+        </div>
+      )}
+
+      {/* Group Photo Crop Modal */}
+      {cropState && (
+        <ImageCropModal
+          src={cropState.src}
+          mode="avatar"
+          shape="circle"
+          title="Atur Foto Grup"
+          onCancel={() => setCropState(null)}
+          onConfirm={handleConfirmGroupCrop}
+        />
+      )}
     </div>
   );
 }

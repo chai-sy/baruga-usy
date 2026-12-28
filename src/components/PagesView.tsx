@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   deleteDoc,
   doc,
@@ -29,6 +29,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   ACCENT_SWATCHES,
+  formatStudyProgramLabel,
   hasAdminAccess,
   hasPageManagers,
   isPageManager,
@@ -55,11 +56,11 @@ import {
   UserProfile,
 } from '../types';
 import {
-  compressAvatarFile,
-  compressBannerFile,
+  readFileAsDataUrl,
   sanitizeAvatarUrl,
   sanitizeBannerUrl,
 } from '../lib/imageUtils';
+import { ImageCropModal } from './ImageCropModal';
 import { MentionPopover } from './MentionTools';
 import { PostCard } from './PostCard';
 import { PageAvatar } from './PageAvatar';
@@ -171,11 +172,56 @@ export function PagesView({
   const [pageDetailMsg, setPageDetailMsg] = useState('');
   const [confirmDeletePage, setConfirmDeletePage] = useState(false);
   const [deletingPage, setDeletingPage] = useState(false);
+  const [cropState, setCropState] = useState<{ mode: 'avatar' | 'banner'; src: string } | null>(null);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
 
   const selectedPage = useMemo(
     () => pages.find((p) => p.id === selectedPageId) || null,
     [pages, selectedPageId]
   );
+
+  const isEditPageDirty = useMemo(() => {
+    if (!showEditPage || !selectedPage) return false;
+    return (
+      editPageName !== selectedPage.name ||
+      editPageDesc !== selectedPage.description ||
+      editPageCat !== selectedPage.category ||
+      editPageAccent !== selectedPage.accent ||
+      editPageOfficial !== selectedPage.isOfficial ||
+      editPageManagersOnly !== Boolean(selectedPage.managersOnly) ||
+      editPagePhotoUrl !== (selectedPage.photoUrl || '') ||
+      editPageBannerUrl !== (selectedPage.bannerUrl || '')
+    );
+  }, [
+    showEditPage,
+    selectedPage,
+    editPageName,
+    editPageDesc,
+    editPageCat,
+    editPageAccent,
+    editPageOfficial,
+    editPageManagersOnly,
+    editPagePhotoUrl,
+    editPageBannerUrl,
+  ]);
+
+  useEffect(() => {
+    if (!isEditPageDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = 'Perubahan belum disimpan. Yakin ingin keluar?';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isEditPageDirty]);
+
+  const requestLeaveEdit = (action: () => void) => {
+    if (isEditPageDirty) {
+      setPendingLeaveAction(() => action);
+      return;
+    }
+    action();
+  };
 
   const verifiedUsers = useMemo(
     () => allUsers.filter((u) => u.verificationStatus === 'verified' && !u.uid.startsWith('demo_')),
@@ -205,11 +251,10 @@ export function PagesView({
     setPhotoBusy(true);
     setPageDetailMsg('');
     try {
-      const dataUrl = await compressAvatarFile(file);
-      setEditPagePhotoUrl(dataUrl);
-      setEditPagePhotoLink('');
+      const src = await readFileAsDataUrl(file);
+      setCropState({ mode: 'avatar', src });
     } catch (err) {
-      setPageDetailMsg(err instanceof Error ? err.message : 'Gagal memproses gambar.');
+      setPageDetailMsg(err instanceof Error ? err.message : 'Gagal membuka gambar.');
     } finally {
       setPhotoBusy(false);
     }
@@ -237,11 +282,10 @@ export function PagesView({
     setBannerBusy(true);
     setPageDetailMsg('');
     try {
-      const dataUrl = await compressBannerFile(file);
-      setEditPageBannerUrl(dataUrl);
-      setEditPageBannerLink('');
+      const src = await readFileAsDataUrl(file);
+      setCropState({ mode: 'banner', src });
     } catch (err) {
-      setPageDetailMsg(err instanceof Error ? err.message : 'Gagal memproses gambar banner.');
+      setPageDetailMsg(err instanceof Error ? err.message : 'Gagal membuka gambar banner.');
     } finally {
       setBannerBusy(false);
     }
@@ -517,12 +561,14 @@ export function PagesView({
       <div className="space-y-4">
         <button
           type="button"
-          onClick={() => {
-            setShowEditPage(false);
-            setShowManagersPanel(false);
-            setPageDetailMsg('');
-            onSelectPage(null);
-          }}
+          onClick={() =>
+            requestLeaveEdit(() => {
+              setShowEditPage(false);
+              setShowManagersPanel(false);
+              setPageDetailMsg('');
+              onSelectPage(null);
+            })
+          }
           className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#585E75] dark:text-[#A4AAC2] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
@@ -597,7 +643,9 @@ export function PagesView({
                   <button
                     type="button"
                     onClick={() =>
-                      showEditPage ? setShowEditPage(false) : openEditPageForm(selectedPage)
+                      showEditPage
+                        ? requestLeaveEdit(() => setShowEditPage(false))
+                        : openEditPageForm(selectedPage)
                     }
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-semibold text-[#3E4095] dark:text-[#C7CCFF] cursor-pointer"
                   >
@@ -714,7 +762,7 @@ export function PagesView({
                   </button>
                 </div>
                 <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
-                  Pengelola bisa mengubah info Laman ini, mengirim kiriman atas nama <strong>{selectedPage.name}</strong>, dan membuat kategori <strong>Pengumuman</strong> di dalam Laman ini.
+                  Anda dapat menunjuk <strong>lebih dari satu pengelola</strong> (hingga 20 orang). Setiap pengelola bisa mengubah info Laman, memposting atas nama <strong>{selectedPage.name}</strong>, dan membuat <strong>Pengumuman</strong> di dalam Laman ini.
                 </p>
 
                 <div className="flex flex-col sm:flex-row gap-2">
@@ -727,7 +775,7 @@ export function PagesView({
                     options={availableCandidates.map((u) => ({
                       value: u.uid,
                       label: u.displayName,
-                      hint: `${roleLabel(u.role)}${u.staffUnit ? ` · ${u.staffUnit}` : u.studyProgram ? ` · ${u.studyProgram}` : ''}`,
+                      hint: `${roleLabel(u.role)}${u.staffUnit ? ` · ${u.staffUnit}` : u.studyProgram ? ` · ${formatStudyProgramLabel(u.studyProgram)}` : ''}`,
                     }))}
                   />
                   <button
@@ -743,7 +791,7 @@ export function PagesView({
 
                 {managerIds.length === 0 ? (
                   <div className="text-xs text-[#69708A] dark:text-[#8F96B2]">
-                    Belum ada pengelola ditunjuk (saat ini hanya Admin PDTI).
+                    Belum ada pengelola ditunjuk (saat ini hanya dikelola lewat Admin Panel).
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -767,7 +815,7 @@ export function PagesView({
                               </div>
                               <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
                                 {member
-                                  ? `${roleLabel(member.role)}${member.staffUnit ? ` · ${member.staffUnit}` : member.studyProgram ? ` · ${member.studyProgram}` : ''}`
+                                  ? `${roleLabel(member.role)}${member.staffUnit ? ` · ${member.staffUnit}` : member.studyProgram ? ` · ${formatStudyProgramLabel(member.studyProgram)}` : ''}`
                                   : 'ID Pengguna'}
                               </div>
                             </div>
@@ -801,7 +849,7 @@ export function PagesView({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setShowEditPage(false)}
+                    onClick={() => requestLeaveEdit(() => setShowEditPage(false))}
                     className="p-1 text-[#69708A] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -987,34 +1035,48 @@ export function PagesView({
                   </div>
                 </label>
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    {ACCENT_KEYS.map((key) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setEditPageAccent(key)}
-                        className={`w-5 h-5 rounded-full ${ACCENT_SWATCHES[key].bg} cursor-pointer ${
-                          editPageAccent === key ? 'ring-2 ring-offset-2 ring-[#673A94]' : 'opacity-70'
-                        }`}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {ACCENT_KEYS.map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setEditPageAccent(key)}
+                      className={`w-6 h-6 sm:w-5 sm:h-5 rounded-full ${ACCENT_SWATCHES[key].bg} cursor-pointer ${
+                        editPageAccent === key ? 'ring-2 ring-offset-2 ring-[#673A94]' : 'opacity-70'
+                      }`}
+                    />
+                  ))}
+                  {isAdmin && (
+                    <label className="ml-2 inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editPageOfficial}
+                        onChange={(e) => setEditPageOfficial(e.target.checked)}
+                        className="accent-[#3E4095]"
                       />
-                    ))}
-                    {isAdmin && (
-                      <label className="ml-2 inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={editPageOfficial}
-                          onChange={(e) => setEditPageOfficial(e.target.checked)}
-                          className="accent-[#3E4095]"
-                        />
-                        Resmi USY
-                      </label>
-                    )}
-                  </div>
+                      Resmi USY
+                    </label>
+                  )}
+                </div>
+
+                {/* Comfortable sticky Save/Cancel bar on mobile, inline on desktop */}
+                <div className="sticky bottom-16 lg:static z-20 -mx-3.5 px-3.5 py-2.5 sm:mx-0 sm:px-0 sm:py-0 sm:pt-2 bg-[#F6F7FA]/95 dark:bg-[#0F121D]/95 backdrop-blur border-t border-[#E4E7F0] dark:border-[#262B3D] sm:border-t-0 flex items-center justify-end gap-2">
+                  {isEditPageDirty && (
+                    <span className="mr-auto text-[11px] font-semibold text-[#B47A12] dark:text-[#F6C86E]">
+                      Belum disimpan
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => requestLeaveEdit(() => setShowEditPage(false))}
+                    className="px-3.5 py-2 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824] text-xs font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
                   <button
                     type="submit"
-                    disabled={savingPageEdit || photoBusy}
-                    className="px-3.5 py-1.5 rounded-lg bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                    disabled={savingPageEdit || photoBusy || bannerBusy}
+                    className="px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     {savingPageEdit ? 'Menyimpan...' : 'Simpan'}
                   </button>
@@ -1181,6 +1243,60 @@ export function PagesView({
             ))
           )}
         </div>
+        {cropState && (
+          <ImageCropModal
+            src={cropState.src}
+            mode={cropState.mode}
+            shape={cropState.mode === 'avatar' ? 'rounded' : 'rounded'}
+            title={cropState.mode === 'avatar' ? 'Atur Logo Laman' : 'Atur Banner Laman'}
+            onCancel={() => setCropState(null)}
+            onConfirm={(dataUrl) => {
+              if (cropState.mode === 'avatar') {
+                setEditPagePhotoUrl(dataUrl);
+                setEditPagePhotoLink('');
+              } else {
+                setEditPageBannerUrl(dataUrl);
+                setEditPageBannerLink('');
+              }
+              setCropState(null);
+            }}
+          />
+        )}
+
+        {pendingLeaveAction && (
+          <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] p-5 space-y-4 shadow-xl">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-[#111322] dark:text-[#F1F3FA]">
+                  Perubahan belum disimpan
+                </h3>
+                <p className="text-xs text-[#585E75] dark:text-[#A4AAC2] leading-relaxed">
+                  Perubahan belum disimpan. Yakin ingin keluar?
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingLeaveAction(null)}
+                  className="px-3.5 py-2 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-semibold cursor-pointer"
+                >
+                  Kembali Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = pendingLeaveAction;
+                    setPendingLeaveAction(null);
+                    fn();
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#C62C90] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Keluar Tanpa Simpan
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

@@ -217,6 +217,7 @@
         "type": { "type": "string", "enum": ["dm", "group"] },
         "name": { "type": "string", "maxLength": 80 },
         "description": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 35000, "description": "Optional group chat avatar image URL or compressed data URL" },
         "participantIds": { "type": "array", "description": "2 to 30 member UIDs" },
         "participantLabels": { "type": "object", "description": "Map of uid to displayName" },
         "hiddenBy": { "type": "array", "description": "Optional UIDs who cleared/hid this chat from their list" },
@@ -231,15 +232,20 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Single message inside a chat room.",
+      "description": "Single message inside a chat room (supports image attachment, reply quote, and 5-minute edit).",
       "type": "object",
       "properties": {
         "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
         "senderRole": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
-        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "text": { "type": "string", "maxLength": 1500 },
         "linkUrl": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 120000, "description": "Optional compressed image data URL or https:// URL" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToSender": { "type": "string", "maxLength": 80 },
+        "replyToText": { "type": "string", "maxLength": 200 },
+        "editedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["chatId", "senderId", "senderName", "senderRole", "text", "linkUrl", "createdAt"]
@@ -258,6 +264,7 @@
         "body": { "type": "string", "maxLength": 240 },
         "targetType": { "type": "string", "enum": ["post", "chat", "page", "academic", "profile", ""] },
         "targetId": { "type": "string", "maxLength": 128 },
+        "commentId": { "type": "string", "maxLength": 128, "description": "Optional comment ID for direct comment deep-linking" },
         "read": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },

@@ -115,6 +115,7 @@ export interface ChatRoom {
   type: 'dm' | 'group';
   name: string;
   description: string;
+  photoUrl?: string;
   participantIds: string[];
   participantLabels: Record<string, string>;
   hiddenBy?: string[];
@@ -140,6 +141,11 @@ export interface ChatMessage {
   senderRole: UserRole;
   text: string;
   linkUrl: string;
+  imageUrl?: string;
+  replyToId?: string;
+  replyToSender?: string;
+  replyToText?: string;
+  editedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
 
@@ -163,6 +169,7 @@ export interface NotificationItem {
   body: string;
   targetType: 'post' | 'chat' | 'page' | 'academic' | 'profile' | '';
   targetId: string;
+  commentId?: string;
   read: boolean;
   createdAt?: Timestamp | null;
 }
@@ -255,4 +262,4 @@ export interface ClassReminderPreference {
   minutesBefore?: number;
 }
 
-export type AppTab = 'beranda' | 'notifikasi' | 'akademik' | 'page' | 'pesan' | 'profil';
+export type AppTab = 'beranda' | 'notifikasi' | 'akademik' | 'page' | 'pesan' | 'profil' | 'admin';

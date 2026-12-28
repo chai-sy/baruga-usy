@@ -41,8 +41,10 @@ import {
   CLASS_GROUPS,
   DEFAULT_OFFICIAL_PAGES,
   DEV_DISPLAY_NAME,
+  formatStudyProgramLabel,
   hasAdminAccess,
   HERO_CAMPUS_PHOTO,
+  isDevAccount,
   makeInviteToken,
   makeNimRegistryKey,
   makeSafeId,
@@ -55,11 +57,12 @@ import {
 import { DEFAULT_USY_LECTURERS } from '../lib/lecturerPresets';
 import {
   compressAvatarFile,
-  compressBannerFile,
+  readFileAsDataUrl,
   sanitizeAvatarUrl,
   sanitizeBannerUrl,
 } from '../lib/imageUtils';
 import { CampusPage, PostItem, ProfileInvite, ReactionEmoji, ReportItem, UserProfile } from '../types';
+import { ImageCropModal } from './ImageCropModal';
 import { PostCard } from './PostCard';
 import { PageAvatar } from './PageAvatar';
 import { UserAvatar } from './UserAvatar';
@@ -95,6 +98,9 @@ interface ProfileViewProps {
   onStartDm: (uid: string, name: string) => void;
   onOpenPage: (pageId: string) => void;
   onOpenProfile: (uid: string, fallbackName?: string, openEdit?: boolean) => void;
+  onOpenPost?: (post: PostItem) => void;
+  onHashtagClick?: (tag: string) => void;
+  adminOnly?: boolean;
   heroBannerUrl?: string;
   heroBannerReady?: boolean;
   onUpdateHeroBanner?: (url: string) => Promise<void>;
@@ -136,6 +142,9 @@ export function ProfileView({
   onStartDm,
   onOpenPage,
   onOpenProfile,
+  onOpenPost,
+  onHashtagClick,
+  adminOnly = false,
   heroBannerUrl,
   heroBannerReady = true,
   onUpdateHeroBanner,
@@ -147,9 +156,9 @@ export function ProfileView({
   onReloadData,
 }: ProfileViewProps) {
   const isAdmin = hasAdminAccess(currentUser);
-  const isSelf = !viewedUser || viewedUser.uid === currentUser.uid;
+  const isSelf = adminOnly || !viewedUser || viewedUser.uid === currentUser.uid;
   const activeProfile: UserProfile = isSelf ? currentUser : viewedUser;
-  const isDevProfile = activeProfile.role === 'admin';
+  const isDevProfile = isDevAccount(activeProfile);
   const displayName = isDevProfile
     ? DEV_DISPLAY_NAME
     : activeProfile.displayName || viewedFallbackName || 'Civitas USY';
@@ -158,15 +167,10 @@ export function ProfileView({
     role === 'dosen' ? 'NUPTK' : role === 'staf' ? 'ID Pegawai' : role === 'admin' ? 'ID' : 'NIM';
 
   const [section, setSection] = useState<'kiriman' | 'tersimpan' | 'direktori' | 'admin'>(
-    isSelf && isAdmin ? 'admin' : 'kiriman'
+    adminOnly && isAdmin ? 'admin' : 'kiriman'
   );
   const [adminTab, setAdminTab] = useState<'civitas' | 'laman' | 'laporan'>('civitas');
-
-  React.useEffect(() => {
-    if (isSelf && isAdmin) {
-      setSection((prev) => (prev === 'kiriman' ? 'admin' : prev));
-    }
-  }, [isSelf, isAdmin]);
+  const [cropState, setCropState] = useState<{ mode: 'avatar' | 'banner' | 'hero'; src: string } | null>(null);
 
   // Bio editor (self only)
   const [editingBio, setEditingBio] = useState(false);
@@ -692,14 +696,12 @@ export function ProfileView({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setPhotoBusy(true);
     setPhotoMsg('');
     try {
-      const compressed = await compressAvatarFile(file);
-      await saveAvatarToProfile(compressed);
+      const dataUrl = await readFileAsDataUrl(file);
+      setCropState({ mode: 'avatar', src: dataUrl });
     } catch (err) {
-      setPhotoMsg(err instanceof Error ? err.message : 'Gagal memproses foto.');
-      setPhotoBusy(false);
+      setPhotoMsg(err instanceof Error ? err.message : 'Gagal membaca foto.');
     }
   };
 
@@ -741,14 +743,12 @@ export function ProfileView({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setProfileBannerBusy(true);
     setProfileBannerMsg('');
     try {
-      const compressed = await compressBannerFile(file);
-      await saveBannerToProfile(compressed);
+      const dataUrl = await readFileAsDataUrl(file);
+      setCropState({ mode: 'banner', src: dataUrl });
     } catch (err) {
-      setProfileBannerMsg(err instanceof Error ? err.message : 'Gagal memproses gambar banner.');
-      setProfileBannerBusy(false);
+      setProfileBannerMsg(err instanceof Error ? err.message : 'Gagal membaca gambar banner.');
     }
   };
 
@@ -802,17 +802,35 @@ export function ProfileView({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !onUpdateHeroBanner) return;
-    setBannerBusy(true);
     setBannerMsg('');
     try {
-      const compressed = await compressBannerFile(file);
-      await onUpdateHeroBanner(compressed);
-      setBannerUrlDraft('');
-      setBannerMsg('Gambar utama Baruga berhasil diperbarui.');
+      const dataUrl = await readFileAsDataUrl(file);
+      setCropState({ mode: 'hero', src: dataUrl });
     } catch (err) {
-      setBannerMsg(err instanceof Error ? err.message : 'Gagal memproses gambar banner.');
-    } finally {
-      setBannerBusy(false);
+      setBannerMsg(err instanceof Error ? err.message : 'Gagal membaca gambar banner.');
+    }
+  };
+
+  const handleCropConfirm = async (croppedDataUrl: string) => {
+    const target = cropState?.mode;
+    setCropState(null);
+    if (!target) return;
+    if (target === 'avatar') {
+      await saveAvatarToProfile(croppedDataUrl);
+    } else if (target === 'banner') {
+      await saveBannerToProfile(croppedDataUrl);
+    } else if (target === 'hero' && onUpdateHeroBanner) {
+      setBannerBusy(true);
+      setBannerMsg('');
+      try {
+        await onUpdateHeroBanner(croppedDataUrl);
+        setBannerUrlDraft('');
+        setBannerMsg('Gambar utama Baruga berhasil diperbarui.');
+      } catch {
+        setBannerMsg('Gagal menyimpan gambar banner.');
+      } finally {
+        setBannerBusy(false);
+      }
     }
   };
 
@@ -1083,8 +1101,29 @@ export function ProfileView({
 
   return (
     <div className="space-y-4">
+      {adminOnly && isAdmin && (
+        <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-pdti-gradient text-white flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg font-extrabold tracking-tight">Admin Panel</h1>
+              <p className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
+                Pusat kendali Baruga USY, verifikasi akun, undangan dosen &amp; tendik, Laman, dan laporan.
+              </p>
+            </div>
+          </div>
+          {pendingUsers.length + pendingPages.length + openReports.length > 0 && (
+            <div className="text-xs font-semibold text-[#A8207A] dark:text-[#F4A6D6] bg-[#FDF0F8] dark:bg-[#C62C90]/15 px-3 py-1.5 rounded-xl tabular-nums shrink-0">
+              {pendingUsers.length + pendingPages.length + openReports.length} menunggu tinjauan
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Clean back button when inspecting another civitas' profile */}
-      {!isSelf && onBackFromMember && (
+      {!adminOnly && !isSelf && onBackFromMember && (
         <button
           type="button"
           onClick={onBackFromMember}
@@ -1095,7 +1134,8 @@ export function ProfileView({
         </button>
       )}
 
-      {/* Unified Full-Page Profile Card (identical for self & other civitas, zero clipping) */}
+      {/* Unified Full-Page Profile Card (hidden inside dedicated Admin Panel) */}
+      {!adminOnly && (
       <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl overflow-hidden">
         {canShowProfileBanner && activeProfile.bannerUrl ? (
           <div className="relative h-36 sm:h-48 bg-pdti-gradient overflow-hidden">
@@ -1629,7 +1669,7 @@ export function ProfileView({
                         onChange={(e) => setEditIsAdmin(e.target.checked)}
                         className="rounded border-[#DCE0EC] text-[#3E4095] focus:ring-[#3E4095]"
                       />
-                      Beri akses Admin PDTI
+                      Beri akses Admin Panel
                     </label>
                   )}
                 </div>
@@ -1673,11 +1713,15 @@ export function ProfileView({
                 <BadgeCheck className="w-4 h-4 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
               )}
             </div>
-            {!isDevProfile && (
+            {isDevProfile ? (
+              <div className="text-xs font-medium text-[#673A94] dark:text-[#CFA6F7]">
+                developer account
+              </div>
+            ) : (
               <>
                 <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
                   {roleLabel(activeProfile.role)}
-                  {activeProfile.studyProgram ? ` · ${activeProfile.studyProgram}` : ''}
+                  {activeProfile.studyProgram ? ` · ${formatStudyProgramLabel(activeProfile.studyProgram)}` : ''}
                   {isSelf && activeProfile.nimNidn ? (
                     <>
                       {' · '}
@@ -1703,7 +1747,7 @@ export function ProfileView({
                   <div className="text-xs font-medium text-[#673A94] dark:text-[#CFA6F7]">
                     {[
                       activeProfile.staffUnit?.trim(),
-                      hasAdminAccess(activeProfile) ? 'Admin PDTI' : '',
+                      hasAdminAccess(activeProfile) ? 'Admin Panel' : '',
                       activeProfile.claimStatus === 'unclaimed' ? 'Belum diklaim pemilik akun' : '',
                     ]
                       .filter(Boolean)
@@ -1796,29 +1840,11 @@ export function ProfileView({
           </div>
         </div>
       </div>
+      )}
 
-      {/* Section Tabs (when viewing self, show full controls; when viewing someone else, show their Kiriman cleanly) */}
-      {isSelf ? (
+      {/* Section Tabs (only on normal Profil view; Admin Panel lives in its own sidebar tab) */}
+      {!adminOnly && (isSelf ? (
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible pb-1">
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setSection('admin')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                section === 'admin'
-                  ? 'bg-pdti-gradient text-white'
-                  : 'bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-[#4F556D] dark:text-[#AEB4CC]'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Admin PDTI
-              {pendingUsers.length + pendingPages.length + openReports.length > 0 && (
-                <span className="font-mono tabular-nums">
-                  ({pendingUsers.length + pendingPages.length + openReports.length})
-                </span>
-              )}
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setSection('kiriman')}
@@ -1858,10 +1884,10 @@ export function ProfileView({
         <div className="text-sm font-bold text-[#111322] dark:text-[#F1F3FA] px-1">
           Kiriman oleh {displayName}
         </div>
-      )}
+      ))}
 
-      {/* Admin Moderation Panel (self & admin only) */}
-      {isSelf && isAdmin && section === 'admin' && (
+      {/* Admin Moderation Panel (dedicated Admin Panel tab) */}
+      {adminOnly && isAdmin && (
         <div className="space-y-4">
           {/* Baruga Hero Banner Image Editor (dev-01 only) */}
           {onUpdateHeroBanner && (
@@ -2309,7 +2335,7 @@ export function ProfileView({
                                     <div className="text-xs font-bold truncate">{u.displayName}</div>
                                     <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
                                       {roleLabel(u.role)} &middot; <span className="font-mono">{u.nimNidn}</span>
-                                      {u.studyProgram ? ` · ${u.studyProgram}` : ''}
+                                      {u.studyProgram ? ` · ${formatStudyProgramLabel(u.studyProgram)}` : ''}
                                       {activeInv ? ' · Link aktif' : usedInv ? ' · Link terpakai' : ''}
                                     </div>
                                   </div>
@@ -2399,7 +2425,7 @@ export function ProfileView({
                               <div className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
                                 {roleLabel(u.role)} &middot; {idLabel(u.role)}{' '}
                                 <span className="font-mono">{u.nimNidn}</span>
-                                {u.studyProgram ? ` · ${u.studyProgram}` : ''}
+                                {u.studyProgram ? ` · ${formatStudyProgramLabel(u.studyProgram)}` : ''}
                               </div>
                               {(u.staffUnit || u.faculty) && (
                                 <div className="text-xs text-[#69708A] dark:text-[#8F96B2]">
@@ -2698,8 +2724,8 @@ export function ProfileView({
         </div>
       )}
 
-      {/* Member Directory (self only) */}
-      {isSelf && section === 'direktori' && (
+      {/* Member Directory (normal Profil view, self only) */}
+      {!adminOnly && isSelf && section === 'direktori' && (
         <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl divide-y divide-[#EFF1F6] dark:divide-[#212638]">
           {verifiedDirectory.length === 0 ? (
             <div className="p-6 text-center text-sm text-[#585E75] dark:text-[#9AA1BA]">
@@ -2707,7 +2733,7 @@ export function ProfileView({
             </div>
           ) : (
             verifiedDirectory.map((member) => {
-              const memberIsDev = member.role === 'admin';
+              const memberIsDev = isDevAccount(member);
               const memberName = memberIsDev ? DEV_DISPLAY_NAME : member.displayName;
               return (
                 <div key={member.uid} className="p-4 flex items-center justify-between gap-3">
@@ -2726,10 +2752,14 @@ export function ProfileView({
                       <div className="text-sm font-bold truncate hover:text-[#3E4095] dark:hover:text-[#A8ADF7]">
                         {memberName}
                       </div>
-                      {!memberIsDev && (
+                      {memberIsDev ? (
+                        <div className="text-xs font-medium text-[#673A94] dark:text-[#CFA6F7] truncate">
+                          developer account
+                        </div>
+                      ) : (
                         <div className="text-xs text-[#69708A] dark:text-[#8F96B2] truncate">
                           {roleLabel(member.role)}
-                          {member.studyProgram ? ` · ${member.studyProgram}` : ''}
+                          {member.studyProgram ? ` · ${formatStudyProgramLabel(member.studyProgram)}` : ''}
                           {member.staffUnit ? ` · ${member.staffUnit}` : ''}
                           {member.claimStatus === 'unclaimed' ? ' · Belum diklaim' : ''}
                         </div>
@@ -2766,8 +2796,8 @@ export function ProfileView({
         </div>
       )}
 
-      {/* Kiriman / Tersimpan (always shown for other members; tab-controlled for self) */}
-      {(!isSelf || section === 'kiriman' || section === 'tersimpan') && (
+      {/* Kiriman / Tersimpan (normal Profil view) */}
+      {!adminOnly && (!isSelf || section === 'kiriman' || section === 'tersimpan') && (
         <div className="space-y-3">
           {((!isSelf || section === 'kiriman') ? targetPosts : savedPosts).length === 0 ? (
             <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-6 text-center text-sm text-[#585E75] dark:text-[#9AA1BA]">
@@ -2796,10 +2826,29 @@ export function ProfileView({
                 onOpenPage={onOpenPage}
                 onStartDm={onStartDm}
                 onOpenProfile={onOpenProfile}
+                onOpenPost={onOpenPost}
+                onHashtagClick={onHashtagClick}
               />
             ))
           )}
         </div>
+      )}
+
+      {cropState && (
+        <ImageCropModal
+          src={cropState.src}
+          mode={cropState.mode === 'avatar' ? 'avatar' : 'banner'}
+          shape={cropState.mode === 'avatar' ? 'circle' : 'rounded'}
+          title={
+            cropState.mode === 'avatar'
+              ? 'Atur Foto Profil'
+              : cropState.mode === 'hero'
+              ? 'Atur Gambar Utama Baruga'
+              : 'Atur Banner Profil'
+          }
+          onCancel={() => setCropState(null)}
+          onConfirm={handleCropConfirm}
+        />
       )}
     </div>
   );

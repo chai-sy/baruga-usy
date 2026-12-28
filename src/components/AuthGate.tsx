@@ -26,6 +26,7 @@ import {
   CLASS_GROUPS,
   DEV_DEFAULT_ID,
   DEV_DISPLAY_NAME,
+  formatStudyProgramLabel,
   HERO_CAMPUS_PHOTO,
   LOGO_BARUGA,
   LOGO_USY,
@@ -746,7 +747,7 @@ export function AuthGate({
                                 <div className="text-[11px] text-[#585E75] dark:text-[#A4AAC2] truncate">
                                   {roleLabel(selectedClaim.role)}
                                   {selectedClaim.studyProgram && selectedClaim.studyProgram !== NON_PRODI_OPTION
-                                    ? ` · ${selectedClaim.studyProgram}`
+                                    ? ` · ${formatStudyProgramLabel(selectedClaim.studyProgram)}`
                                     : ''}
                                 </div>
                               </div>
@@ -757,7 +758,7 @@ export function AuthGate({
                                 <span className="text-[#585E75] dark:text-[#A4AAC2]">Program Studi</span>
                                 <span className="font-semibold text-right inline-flex items-center gap-1">
                                   <Lock className="w-3 h-3 opacity-60" />
-                                  {selectedClaim.studyProgram || NON_PRODI_OPTION}
+                                  {formatStudyProgramLabel(selectedClaim.studyProgram) || NON_PRODI_OPTION}
                                 </span>
                               </div>
                               {selectedClaim.staffUnit && (

@@ -36,6 +36,7 @@ import {
   MessageCircle,
   Moon,
   RefreshCw,
+  Search,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -52,6 +53,7 @@ import {
   formatClassLabel,
   hasAdminAccess,
   hasPageManagers,
+  isDevAccount,
   isUserOnline,
   LOGO_BARUGA,
   LOGO_USY,
@@ -132,6 +134,16 @@ export default function App() {
   const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [viewedMember, setViewedMember] = useState<{ uid: string; fallbackName?: string; openEdit?: boolean } | null>(null);
+
+  // Timeline search, hashtag filter & focused single-post deep-link state
+  const [timelineSearch, setTimelineSearch] = useState('');
+  const [activeHashtag, setActiveHashtag] = useState('');
+  const [showMobileSearch, setShowMobileSearch] = useState(false);
+  const [focusedPostId, setFocusedPostId] = useState<string | null>(null);
+  const [focusedPostCache, setFocusedPostCache] = useState<PostItem | null>(null);
+  const [loadingFocusedPost, setLoadingFocusedPost] = useState(false);
+  const [highlightedCommentId, setHighlightedCommentId] = useState('');
+  const [chatSeenMap, setChatSeenMap] = useState<Record<string, number>>({});
 
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
@@ -442,10 +454,13 @@ export default function App() {
             return Array.from(pageMap.values());
           });
 
-      const [postSnap, rawPages, userSnap] = await Promise.all([
+      const [postSnap, rawPages, userSnap, bmSnap, courseSnap, repSnap] = await Promise.all([
         getDocs(postsQuery),
         pagesPromise,
         getDocs(usersQuery),
+        getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50))),
+        getDocs(query(collection(db, 'courses'), limit(100))).catch(() => null),
+        isAdmin ? getDocs(query(collection(db, 'reports'), limit(50))).catch(() => null) : Promise.resolve(null),
       ]);
 
       const loadedPosts = postSnap.docs
@@ -462,34 +477,13 @@ export default function App() {
       setPosts(loadedPosts);
       setLastPostDoc(postSnap.docs[postSnap.docs.length - 1] || null);
       setHasMorePosts(postSnap.docs.length >= POST_PAGE_SIZE);
-
-      // 4. Chats belonging to current user
-      const chatSnap = await getDocs(
-        query(collection(db, 'chats'), where('participantIds', 'array-contains', prof.uid), limit(30))
-      );
-      setChats(
-        chatSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatRoom, 'id'>) }))
-          .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt))
-      );
-
-      // 5. Bookmarks for current user
-      const bmSnap = await getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50)));
       setBookmarkedPostIds(new Set(bmSnap.docs.map((d) => d.id)));
-
-      // 6. Shared lecturer course schedules
-      try {
-        const courseSnap = await getDocs(query(collection(db, 'courses'), limit(100)));
-        setSharedCourses(
-          courseSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SharedCourseSchedule, 'id'>) }))
-        );
-      } catch {
-        setSharedCourses([]);
-      }
-
-      // 7. Admin moderation reports
-      if (isAdmin) {
-        const repSnap = await getDocs(query(collection(db, 'reports'), limit(50)));
+      setSharedCourses(
+        courseSnap
+          ? courseSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SharedCourseSchedule, 'id'>) }))
+          : []
+      );
+      if (isAdmin && repSnap) {
         setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportItem, 'id'>) })));
       }
     } catch (error) {
@@ -652,6 +646,51 @@ export default function App() {
     );
     return unsubscribe;
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, profile?.displayName]);
+
+  // Persist per-room seen timestamps locally to drive unread Pesan animation accurately
+  useEffect(() => {
+    if (!profile?.uid) {
+      setChatSeenMap({});
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`baruga_chat_seen_${profile.uid}`);
+      setChatSeenMap(raw ? (JSON.parse(raw) as Record<string, number>) : {});
+    } catch {
+      setChatSeenMap({});
+    }
+  }, [profile?.uid]);
+
+  const markChatSeen = useCallback(
+    (roomId: string, seenTs?: number) => {
+      if (!profile?.uid || !roomId) return;
+      const room = chats.find((c) => c.id === roomId);
+      const stamp = Math.max(Date.now(), seenTs || 0, toMillis(room?.lastMessageAt));
+      setChatSeenMap((prev) => {
+        if ((prev[roomId] || 0) >= stamp) return prev;
+        const next = { ...prev, [roomId]: stamp };
+        try {
+          localStorage.setItem(`baruga_chat_seen_${profile.uid}`, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [profile?.uid, chats]
+  );
+
+  useEffect(() => {
+    if (activeTab === 'pesan' && activeChatId) {
+      const room = chats.find((c) => c.id === activeChatId);
+      if (room) {
+        const ts = toMillis(room.lastMessageAt);
+        if (ts > (chatSeenMap[activeChatId] || 0)) {
+          markChatSeen(activeChatId, ts);
+        }
+      }
+    }
+  }, [activeTab, activeChatId, chats, chatSeenMap, markChatSeen]);
 
   // Check liked & emoji-reacted state lazily for visible posts (capped once per batch to preserve quota)
   useEffect(() => {
@@ -1069,9 +1108,50 @@ export default function App() {
     }
   };
 
+  const openFocusedPost = useCallback(
+    async (postId: string, commentId = '', cached?: PostItem | null) => {
+      setFocusedPostId(postId);
+      setHighlightedCommentId(commentId);
+      setViewedMember(null);
+      setSelectedPageId(null);
+      setActiveTab('beranda');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      const existing = cached || posts.find((p) => p.id === postId) || null;
+      if (existing) {
+        setFocusedPostCache(existing);
+        setLoadingFocusedPost(false);
+        return;
+      }
+      setFocusedPostCache(null);
+      setLoadingFocusedPost(true);
+      try {
+        const snap = await getDoc(doc(db, 'posts', postId));
+        if (snap.exists()) {
+          const loaded = { id: snap.id, ...(snap.data() as Omit<PostItem, 'id'>) };
+          setFocusedPostCache(loaded);
+          setPosts((prev) => (prev.some((p) => p.id === loaded.id) ? prev : [loaded, ...prev]));
+        } else {
+          setFocusedPostId(null);
+          setFocusedPostCache(null);
+          setHighlightedCommentId('');
+        }
+      } catch {
+        setFocusedPostId(null);
+        setFocusedPostCache(null);
+      } finally {
+        setLoadingFocusedPost(false);
+      }
+    },
+    [posts]
+  );
+
   const handleOpenNotifTarget = (notif: NotificationItem) => {
     if (!notif.read) handleMarkNotifRead(notif);
-    if (notif.targetType === 'chat' && notif.targetId) {
+    if (notif.targetType === 'post' && notif.targetId) {
+      void openFocusedPost(notif.targetId, notif.commentId || '');
+    } else if (notif.targetType === 'chat' && notif.targetId) {
+      markChatSeen(notif.targetId);
       setActiveChatId(notif.targetId);
       setActiveTab('pesan');
     } else if (notif.targetType === 'page' && notif.targetId) {
@@ -1082,6 +1162,9 @@ export default function App() {
     } else if (notif.targetType === 'profile' && notif.targetId) {
       handleOpenProfile(notif.targetId);
     } else {
+      setFocusedPostId(null);
+      setFocusedPostCache(null);
+      setHighlightedCommentId('');
       setActiveTab('beranda');
     }
   };
@@ -1230,6 +1313,23 @@ export default function App() {
     () => notifications.filter((n) => !n.read).length,
     [notifications]
   );
+
+  const unreadChatCount = useMemo(() => {
+    if (!profile) return 0;
+    return chats.filter((room) => {
+      if (!room.lastSenderName || room.lastSenderName === profile.displayName) return false;
+      const ts = toMillis(room.lastMessageAt);
+      if (ts <= 0) return false;
+      const seen = chatSeenMap[room.id] || 0;
+      if (activeTab === 'pesan' && activeChatId === room.id) return false;
+      return ts > seen;
+    }).length;
+  }, [chats, profile, chatSeenMap, activeTab, activeChatId]);
+
+  const focusedPost = useMemo(() => {
+    if (!focusedPostId) return null;
+    return posts.find((p) => p.id === focusedPostId) || focusedPostCache;
+  }, [focusedPostId, posts, focusedPostCache]);
 
   // In-app refresh (button + mobile pull-to-refresh without F5)
   const PULL_THRESHOLD = 68;
@@ -1398,7 +1498,7 @@ export default function App() {
     { id: 'profil', label: 'Profil', icon: UserIcon },
   ];
 
-  const isDevUser = profile.role === 'admin';
+  const isDevUser = isDevAccount(profile);
   const sidebarDisplayName = isDevUser ? DEV_DISPLAY_NAME : profile.displayName;
 
   return (
@@ -1436,63 +1536,101 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="space-y-1">
-              {sidebarNavItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id && !(item.id === 'profil' && viewedMember);
-                const hasBellAlert = item.id === 'notifikasi' && unreadNotifCount > 0;
-                return (
+            <div className="space-y-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#69708A] dark:text-[#8F96B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={timelineSearch}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setTimelineSearch(next);
+                    if (activeTab !== 'beranda') {
+                      setActiveTab('beranda');
+                      setViewedMember(null);
+                      setSelectedPageId(null);
+                    }
+                    if (focusedPostId) {
+                      setFocusedPostId(null);
+                      setFocusedPostCache(null);
+                      setHighlightedCommentId('');
+                    }
+                  }}
+                  placeholder="Cari kiriman, #tagar..."
+                  className="w-full pl-9 pr-8 py-2 text-xs rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/30"
+                />
+                {timelineSearch && (
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      if (item.id !== 'page') setSelectedPageId(null);
-                      if (item.id === 'profil') setViewedMember(null);
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-pdti-gradient text-white shadow-xs'
-                        : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E]'
-                    }`}
+                    onClick={() => setTimelineSearch('')}
+                    aria-label="Hapus pencarian"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#69708A] hover:text-[#111322] dark:hover:text-white cursor-pointer"
                   >
-                    <span className="flex items-center gap-3">
-                      <span className="relative inline-flex items-center justify-center shrink-0">
-                        {hasBellAlert && (
-                          <span
-                            className={`pointer-events-none absolute -inset-1.5 rounded-full bell-alert-halo ${
-                              active ? 'bg-white/35' : 'bg-[#C62C90]/30'
-                            }`}
-                          />
-                        )}
-                        <Icon className={`relative w-4 h-4 shrink-0 ${hasBellAlert ? 'bell-alert-ring' : ''}`} />
-                        {hasBellAlert && (
-                          <span
-                            className={`absolute -top-2 -right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ring-2 ${
-                              active
-                                ? 'bg-white text-[#C62C90] ring-[#673A94]'
-                                : 'bg-[#C62C90] text-white ring-white dark:ring-[#121520]'
-                            }`}
-                          >
-                            {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
-                          </span>
-                        )}
-                      </span>
-                      {item.label}
-                    </span>
-                    {item.id === 'profil' && adminPendingCount > 0 && (
-                      <span
-                        className={`text-xs font-mono tabular-nums ${
-                          active ? 'text-white' : 'text-[#C62C90] dark:text-[#F095CE]'
-                        }`}
-                      >
-                        {adminPendingCount}
-                      </span>
-                    )}
+                    <X className="w-3.5 h-3.5" />
                   </button>
-                );
-              })}
-            </nav>
+                )}
+              </div>
+
+              <nav className="space-y-1">
+                {sidebarNavItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id && !(item.id === 'profil' && viewedMember);
+                  const alertCount =
+                    item.id === 'notifikasi'
+                      ? unreadNotifCount
+                      : item.id === 'pesan'
+                      ? unreadChatCount
+                      : 0;
+                  const hasAlert = alertCount > 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        if (item.id !== 'page') setSelectedPageId(null);
+                        if (item.id === 'profil') setViewedMember(null);
+                        if (item.id === 'beranda') {
+                          setFocusedPostId(null);
+                          setFocusedPostCache(null);
+                          setHighlightedCommentId('');
+                        }
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-pdti-gradient text-white shadow-xs'
+                          : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F3F4F9] dark:hover:bg-[#1B1F2E]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3">
+                        <span className="relative inline-flex items-center justify-center shrink-0">
+                          {hasAlert && (
+                            <span
+                              className={`pointer-events-none absolute -inset-1.5 rounded-full bell-alert-halo ${
+                                active ? 'bg-white/35' : 'bg-[#C62C90]/30'
+                              }`}
+                            />
+                          )}
+                          <Icon className={`relative w-4 h-4 shrink-0 ${hasAlert ? 'bell-alert-ring' : ''}`} />
+                          {hasAlert && (
+                            <span
+                              className={`absolute -top-2 -right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ring-2 ${
+                                active
+                                  ? 'bg-white text-[#C62C90] ring-[#673A94]'
+                                  : 'bg-[#C62C90] text-white ring-white dark:ring-[#121520]'
+                              }`}
+                            >
+                              {alertCount > 99 ? '99+' : alertCount}
+                            </span>
+                          )}
+                        </span>
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
 
             {hasAdminAccess(profile) && (
               <div className="pt-2 border-t border-[#EFF1F6] dark:border-[#212638]">
@@ -1500,16 +1638,25 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setViewedMember(null);
-                    setActiveTab('profil');
+                    setSelectedPageId(null);
+                    setActiveTab('admin');
                   }}
-                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold text-[#673A94] dark:text-[#CFA6F7] bg-[#673A94]/8 dark:bg-[#673A94]/20 hover:bg-[#673A94]/14 transition-colors cursor-pointer"
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'admin'
+                      ? 'bg-pdti-gradient text-white shadow-xs'
+                      : 'text-[#673A94] dark:text-[#CFA6F7] bg-[#673A94]/8 dark:bg-[#673A94]/20 hover:bg-[#673A94]/14'
+                  }`}
                 >
                   <span className="flex items-center gap-3">
                     <ShieldCheck className="w-4 h-4 shrink-0" />
-                    Admin PDTI
+                    Admin Panel
                   </span>
                   {adminPendingCount > 0 && (
-                    <span className="text-xs font-mono tabular-nums text-[#C62C90] dark:text-[#F095CE]">
+                    <span
+                      className={`text-xs font-mono tabular-nums ${
+                        activeTab === 'admin' ? 'text-white' : 'text-[#C62C90] dark:text-[#F095CE]'
+                      }`}
+                    >
                       {adminPendingCount}
                     </span>
                   )}
@@ -1537,9 +1684,11 @@ export default function App() {
               />
               <div className="min-w-0">
                 <div className="text-xs font-bold truncate">{sidebarDisplayName}</div>
-                {!isDevUser && (
-                  <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
-                    {(() => {
+                <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                  {isDevUser ? (
+                    <span className="text-[#673A94] dark:text-[#CFA6F7] font-medium">developer account</span>
+                  ) : (
+                    (() => {
                       const id = timelineIdentity({
                         role: profile.role,
                         studyProgram: profile.studyProgram,
@@ -1547,9 +1696,9 @@ export default function App() {
                         staffUnit: profile.staffUnit,
                       });
                       return id.secondary ? `${id.primary} · ${id.secondary}` : id.primary;
-                    })()}
-                  </div>
-                )}
+                    })()
+                  )}
+                </div>
               </div>
             </button>
 
@@ -1574,82 +1723,140 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Mobile Top Bar (compact, single-row, <= 56px) */}
-        <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-white/95 dark:bg-[#121520]/95 backdrop-blur border-b border-[#E4E7F0] dark:border-[#24293B] flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('beranda');
-              setSelectedPageId(null);
-              setViewedMember(null);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            aria-label="Kembali ke Beranda Baruga USY"
-            className="flex items-center gap-2 shrink-0 cursor-pointer"
-          >
-            <img src={LOGO_BARUGA} alt="Baruga USY" className="w-7 h-7 object-contain rounded-lg" />
-            <span className="text-base font-extrabold tracking-tight whitespace-nowrap">
-              <span className="text-pdti-gradient">Baruga</span> USY
-            </span>
-          </button>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={handleManualRefresh}
-              disabled={isRefreshing}
-              aria-label="Muat ulang data"
-              title="Muat ulang data"
-              className="p-2 rounded-lg text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-            </button>
+        {/* Mobile Top Bar (compact, enlarged tap targets & search magnifier) */}
+        <header className="lg:hidden sticky top-0 z-30 bg-white/95 dark:bg-[#121520]/95 backdrop-blur border-b border-[#E4E7F0] dark:border-[#24293B]">
+          <div className="h-14 px-3.5 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
-                setViewedMember(null);
+                setActiveTab('beranda');
                 setSelectedPageId(null);
-                setActiveTab('notifikasi');
+                setViewedMember(null);
+                setFocusedPostId(null);
+                setFocusedPostCache(null);
+                setHighlightedCommentId('');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              aria-label="Pemberitahuan"
-              className={`relative p-2 rounded-lg cursor-pointer ${
-                activeTab === 'notifikasi'
-                  ? 'bg-[#673A94]/12 text-[#673A94] dark:text-[#D5B8FF]'
-                  : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
-              }`}
+              aria-label="Kembali ke Beranda Baruga USY"
+              className="flex items-center gap-2 shrink-0 cursor-pointer"
             >
-              {unreadNotifCount > 0 && (
-                <span className="pointer-events-none absolute inset-0.5 rounded-full bg-[#C62C90]/25 bell-alert-halo" />
-              )}
-              <Bell className={`relative w-4 h-4 ${unreadNotifCount > 0 ? 'bell-alert-ring' : ''}`} />
-              {unreadNotifCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#C62C90] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ring-2 ring-white dark:ring-[#121520]">
-                  {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
-                </span>
-              )}
+              <img src={LOGO_BARUGA} alt="Baruga USY" className="w-7 h-7 object-contain rounded-lg" />
+              <span className="text-base font-extrabold tracking-tight whitespace-nowrap">
+                <span className="text-pdti-gradient">Baruga</span> USY
+              </span>
             </button>
-            {hasAdminAccess(profile) && adminPendingCount > 0 && (
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowMobileSearch((v) => !v)}
+                aria-label="Cari kiriman"
+                title="Cari kiriman"
+                className={`p-2.5 rounded-xl cursor-pointer ${
+                  showMobileSearch || timelineSearch
+                    ? 'bg-[#673A94]/12 text-[#673A94] dark:text-[#D5B8FF]'
+                    : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
+                }`}
+              >
+                <Search className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                disabled={isRefreshing}
+                aria-label="Muat ulang data"
+                title="Muat ulang data"
+                className="p-2.5 rounded-xl text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-5 h-5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setViewedMember(null);
-                  setActiveTab('profil');
+                  setSelectedPageId(null);
+                  setActiveTab('notifikasi');
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#C62C90]/10 text-[#A8207A] dark:text-[#F4A6D6] text-xs font-semibold tabular-nums cursor-pointer"
+                aria-label="Pemberitahuan"
+                className={`relative p-2.5 rounded-xl cursor-pointer ${
+                  activeTab === 'notifikasi'
+                    ? 'bg-[#673A94]/12 text-[#673A94] dark:text-[#D5B8FF]'
+                    : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
+                }`}
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                {adminPendingCount}
+                {unreadNotifCount > 0 && (
+                  <span className="pointer-events-none absolute inset-1 rounded-full bg-[#C62C90]/25 bell-alert-halo" />
+                )}
+                <Bell className={`relative w-5 h-5 ${unreadNotifCount > 0 ? 'bell-alert-ring' : ''}`} />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#C62C90] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ring-2 ring-white dark:ring-[#121520]">
+                    {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                  </span>
+                )}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              aria-label="Pengaturan"
-              className="p-2 rounded-lg text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
+              {hasAdminAccess(profile) && adminPendingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewedMember(null);
+                    setActiveTab('admin');
+                  }}
+                  aria-label="Admin Panel"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#C62C90]/10 text-[#A8207A] dark:text-[#F4A6D6] text-xs font-semibold tabular-nums cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  {adminPendingCount}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                aria-label="Pengaturan"
+                className="p-2.5 rounded-xl text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer"
+              >
+                <Settings className="w-5 h-5" />
+              </button>
+            </div>
           </div>
+
+          {showMobileSearch && (
+            <div className="px-3.5 pb-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#69708A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={timelineSearch}
+                  onChange={(e) => {
+                    setTimelineSearch(e.target.value);
+                    if (activeTab !== 'beranda') {
+                      setActiveTab('beranda');
+                      setViewedMember(null);
+                      setSelectedPageId(null);
+                    }
+                    if (focusedPostId) {
+                      setFocusedPostId(null);
+                      setFocusedPostCache(null);
+                      setHighlightedCommentId('');
+                    }
+                  }}
+                  placeholder="Cari kiriman, #tagar, prodi, atau penulis..."
+                  className="w-full pl-9 pr-9 py-2 text-xs rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#DCE0EC] dark:border-[#2C3247] focus:outline-none focus:ring-2 focus:ring-[#673A94]/30"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTimelineSearch('');
+                    setShowMobileSearch(false);
+                  }}
+                  aria-label="Tutup pencarian"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#69708A] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
         </header>
 
         {/* Upcoming class reminder toast banner */}
@@ -1741,6 +1948,27 @@ export default function App() {
                   posts={posts}
                   loading={loadingData}
                   hasMore={hasMorePosts}
+                  searchTerm={timelineSearch}
+                  onSearchChange={setTimelineSearch}
+                  activeHashtag={activeHashtag}
+                  onHashtagChange={(tag) => {
+                    setActiveHashtag(tag);
+                    setFocusedPostId(null);
+                    setFocusedPostCache(null);
+                    setHighlightedCommentId('');
+                  }}
+                  focusedPost={focusedPost}
+                  loadingFocusedPost={loadingFocusedPost}
+                  highlightedCommentId={highlightedCommentId}
+                  onSelectPost={(post) => {
+                    if (!post) {
+                      setFocusedPostId(null);
+                      setFocusedPostCache(null);
+                      setHighlightedCommentId('');
+                    } else {
+                      void openFocusedPost(post.id, '', post);
+                    }
+                  }}
                   onLoadMore={handleLoadMorePosts}
                   onPostCreated={(newPost) => {
                     setPosts((prev) => [newPost, ...prev]);
@@ -1752,10 +1980,17 @@ export default function App() {
                       );
                     }
                   }}
-                  onPostDeleted={(postId) => setPosts((prev) => prev.filter((p) => p.id !== postId))}
-                  onPostUpdated={(postId, patch) =>
-                    setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)))
-                  }
+                  onPostDeleted={(postId) => {
+                    setPosts((prev) => prev.filter((p) => p.id !== postId));
+                    if (focusedPostId === postId) {
+                      setFocusedPostId(null);
+                      setFocusedPostCache(null);
+                    }
+                  }}
+                  onPostUpdated={(postId, patch) => {
+                    setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)));
+                    setFocusedPostCache((cur) => (cur && cur.id === postId ? { ...cur, ...patch } : cur));
+                  }}
                   likedPostIds={likedPostIds}
                   userReactions={userReactions}
                   bookmarkedPostIds={bookmarkedPostIds}
@@ -1863,22 +2098,40 @@ export default function App() {
                   members={users}
                   presenceMap={presenceMap}
                   activeChatId={activeChatId}
-                  onSelectChat={setActiveChatId}
+                  onSelectChat={(chatId) => {
+                    if (chatId) markChatSeen(chatId);
+                    setActiveChatId(chatId);
+                  }}
                   onChatCreated={(room) => setChats((prev) => [room, ...prev])}
                   onChatDeleted={(chatId) => setChats((prev) => prev.filter((c) => c.id !== chatId))}
                   onChatUpdated={(chatId, patch) =>
                     setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, ...patch } : c)))
                   }
+                  onOpenProfile={handleOpenProfile}
+                  onMemberLoaded={(member) =>
+                    setUsers((prev) =>
+                      prev.some((u) => u.uid === member.uid)
+                        ? prev.map((u) => (u.uid === member.uid ? { ...u, ...member } : u))
+                        : [member, ...prev]
+                    )
+                  }
                 />
               )}
 
-              {activeTab === 'profil' && (
+              {(activeTab === 'profil' || (activeTab === 'admin' && hasAdminAccess(profile))) && (
                 <ProfileView
-                  key={viewedMember ? `member_${viewedMember.uid}_${viewedMember.openEdit ? 'edit' : 'view'}` : 'self_profile'}
+                  key={
+                    activeTab === 'admin'
+                      ? 'admin_panel'
+                      : viewedMember
+                      ? `member_${viewedMember.uid}_${viewedMember.openEdit ? 'edit' : 'view'}`
+                      : 'self_profile'
+                  }
+                  adminOnly={activeTab === 'admin'}
                   currentUser={profile}
-                  viewedUser={viewedMemberProfile}
-                  viewedFallbackName={viewedMember?.fallbackName}
-                  initialEditOpen={Boolean(viewedMember?.openEdit)}
+                  viewedUser={activeTab === 'admin' ? null : viewedMemberProfile}
+                  viewedFallbackName={activeTab === 'admin' ? undefined : viewedMember?.fallbackName}
+                  initialEditOpen={activeTab === 'admin' ? false : Boolean(viewedMember?.openEdit)}
                   onBackFromMember={() => {
                     setViewedMember(null);
                     setActiveTab(returnTab);
@@ -1929,6 +2182,15 @@ export default function App() {
                     setActiveTab('page');
                   }}
                   onOpenProfile={handleOpenProfile}
+                  onOpenPost={(post) => {
+                    void openFocusedPost(post.id, '', post);
+                  }}
+                  onHashtagClick={(tag) => {
+                    setActiveHashtag(tag);
+                    setFocusedPostId(null);
+                    setFocusedPostCache(null);
+                    setActiveTab('beranda');
+                  }}
                   heroBannerUrl={heroBannerUrl || undefined}
                   heroBannerReady={heroBannerReady}
                   onUpdateHeroBanner={handleUpdateHeroBanner}
@@ -2035,13 +2297,13 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setViewedMember(null);
-                      setActiveTab('profil');
+                      setActiveTab('admin');
                     }}
                     className="w-full p-4 rounded-2xl bg-pdti-gradient text-white text-left space-y-1 hover:opacity-95 transition-opacity cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-white/90">
                       <ShieldCheck className="w-4 h-4" />
-                      Antrean Pangkalan Data USY
+                      Antrean Admin Panel
                     </div>
                     <div className="text-base font-extrabold tabular-nums">
                       {adminPendingCount} item menunggu tinjauan
@@ -2059,6 +2321,7 @@ export default function App() {
             {mobileNavItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id && !(item.id === 'profil' && viewedMember);
+              const hasChatAlert = item.id === 'pesan' && unreadChatCount > 0;
               return (
                 <button
                   key={item.id}
@@ -2067,6 +2330,11 @@ export default function App() {
                     setActiveTab(item.id);
                     if (item.id !== 'page') setSelectedPageId(null);
                     if (item.id === 'profil') setViewedMember(null);
+                    if (item.id === 'beranda') {
+                      setFocusedPostId(null);
+                      setFocusedPostCache(null);
+                      setHighlightedCommentId('');
+                    }
                   }}
                   className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
                     active
@@ -2074,7 +2342,17 @@ export default function App() {
                       : 'text-[#69708A] dark:text-[#8F96B2]'
                   }`}
                 >
-                  <Icon className="w-5 h-5" />
+                  <span className="relative inline-flex items-center justify-center">
+                    {hasChatAlert && (
+                      <span className="pointer-events-none absolute -inset-1.5 rounded-full bg-[#C62C90]/25 bell-alert-halo" />
+                    )}
+                    <Icon className={`relative w-5 h-5 ${hasChatAlert ? 'bell-alert-ring' : ''}`} />
+                    {hasChatAlert && (
+                      <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#C62C90] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none ring-2 ring-white dark:ring-[#121520]">
+                        {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                      </span>
+                    )}
+                  </span>
                   <span className="truncate">{item.label}</span>
                   {active && (
                     <span className="absolute top-0 inset-x-5 h-0.5 rounded-full bg-pdti-gradient" />
