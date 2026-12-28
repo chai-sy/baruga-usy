@@ -1,4 +1,4 @@
-import { PageAccent, PageCategory, PostCategory, PostItem, ReactionEmoji, TimetableEntry } from '../types';
+import { NotificationItem, PageAccent, PageCategory, PostCategory, PostItem, ReactionEmoji, TimetableEntry } from '../types';
 
 export const ADMIN_EMAIL = 'suspended.future@gmail.com';
 export const DEV_DISPLAY_NAME = 'dev-01';
@@ -11,6 +11,9 @@ export const HERO_CAMPUS_PHOTO = '/src/assets/images/campus_hero_courtyard_17982
 
 export const POST_LIFETIME_DAYS = 500;
 export const POST_LIFETIME_MS = POST_LIFETIME_DAYS * 24 * 60 * 60 * 1000;
+
+export const NOTIFICATION_LIFETIME_DAYS = 45;
+export const NOTIFICATION_LIFETIME_MS = NOTIFICATION_LIFETIME_DAYS * 24 * 60 * 60 * 1000;
 
 export const REACTION_EMOJIS: ReactionEmoji[] = ['👍', '❤️', '😂', '😮', '🙏', '🎉'];
 
@@ -27,6 +30,19 @@ export function isPostExpired(post: Pick<PostItem, 'createdAt' | 'expiresAt'>, n
   }
   if (post.createdAt && typeof post.createdAt.toMillis === 'function') {
     return nowMs - post.createdAt.toMillis() > POST_LIFETIME_MS;
+  }
+  return false;
+}
+
+export function isNotificationExpired(
+  notif: Pick<NotificationItem, 'createdAt' | 'expiresAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  if (notif.expiresAt && typeof notif.expiresAt.toMillis === 'function') {
+    return notif.expiresAt.toMillis() < nowMs;
+  }
+  if (notif.createdAt && typeof notif.createdAt.toMillis === 'function') {
+    return nowMs - notif.createdAt.toMillis() > NOTIFICATION_LIFETIME_MS;
   }
   return false;
 }

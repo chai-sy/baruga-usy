@@ -1605,7 +1605,7 @@ export function ProfileView({
                         <button
                           type="button"
                           onClick={() => setEditUnit('')}
-                          className="text-[11px] font-semibold text-[#C62C90] hover:underline cursor-pointer"
+                          className="text-[11px] font-semibold text-[#C62C90] hover:opacity-80 transition-opacity cursor-pointer"
                         >
                           Kosongkan
                         </button>

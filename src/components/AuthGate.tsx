@@ -431,18 +431,13 @@ export function AuthGate({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E7F0] dark:border-[#262B3D] bg-white dark:bg-[#151824] text-xs font-semibold hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] cursor-pointer"
+                aria-label="Kembali ke linimasa"
+                title="Kembali ke linimasa"
+                className="p-2.5 rounded-xl border border-[#E4E7F0] dark:border-[#262B3D] bg-white dark:bg-[#151824] text-[#454B63] dark:text-[#C7CCE0] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] transition-colors cursor-pointer"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Linimasa
+                <ArrowLeft className="w-4 h-4" />
               </button>
             )}
-            <div className="flex items-center gap-2">
-              <img src={LOGO_BARUGA} alt="Logo Baruga USY" className="w-8 h-8 object-contain rounded-lg" />
-              <span className="text-lg font-extrabold tracking-tight whitespace-nowrap">
-                <span className="text-pdti-gradient">Baruga</span> USY
-              </span>
-            </div>
           </div>
           <button
             type="button"
@@ -464,31 +459,39 @@ export function AuthGate({
                 </span>
               </div>
             ) : wallReason ? (
-              <div className="px-4 py-3 rounded-xl bg-[#673A94]/10 dark:bg-[#673A94]/25 border border-[#673A94]/20 text-xs font-semibold text-[#4B2770] dark:text-[#E2C2FF]">
-                Masuk atau aktifkan akun civitas USY untuk {wallReason}.
+              <div className="inline-block max-w-full px-3.5 py-2 rounded-xl bg-[#673A94]/10 dark:bg-[#673A94]/25 border border-[#673A94]/20 text-xs font-semibold text-[#4B2770] dark:text-[#E2C2FF]">
+                Gunakan akun Google untuk masuk ke Baruga USY
               </div>
             ) : null}
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
               <img
                 src={LOGO_USY}
                 alt="Logo Universitas Syekh Yusuf Al Makassari Gowa"
-                className="w-14 h-14 object-contain shrink-0"
+                className="w-12 h-12 sm:w-14 sm:h-14 object-contain shrink-0"
               />
-              <div className="text-xs leading-snug text-[#585E75] dark:text-[#A4AAC2]">
-                <div className="font-semibold text-[#111322] dark:text-[#F1F3FA]">
-                  Universitas Syekh Yusuf Al Makassari Gowa
-                </div>
-                <div>Inisiatif Jejaring Internal &middot; Didukung identitas PDTI USY</div>
+              <span
+                className="h-9 sm:h-10 w-px bg-[#DCE0EC] dark:bg-[#2C3247] shrink-0"
+                aria-hidden="true"
+              />
+              <div className="flex items-center gap-2.5 sm:gap-3">
+                <img
+                  src={LOGO_BARUGA}
+                  alt="Logo Baruga USY"
+                  className="w-12 h-12 sm:w-14 sm:h-14 object-contain shrink-0 rounded-xl"
+                />
+                <span className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-none whitespace-nowrap">
+                  <span className="text-pdti-gradient">Baruga</span> USY
+                </span>
               </div>
             </div>
 
             <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12] [text-wrap:balance]">
-              Ruang kampus <span className="text-pdti-gradient">terpadu</span> untuk civitas USY.
+              Ruang interaksi <span className="text-pdti-gradient">digital</span> kampus terpadu untuk civitas akademika USY.
             </h1>
 
             <p className="text-base text-[#4F556D] dark:text-[#AEB4CC] leading-relaxed max-w-xl">
-              Terhubung lewat linimasa civitas, Laman prodi dan UKM, diskusi kelas, pesan langsung, jadwal kuliah mingguan, serta kalkulator IPK—ringan dibuka dari browser ponsel.
+              Platform interaksi digital bagi sesama warga Universitas Syekh Yusuf Al Makassari Gowa. Dikembangkan oleh tim Pusat Data dan Teknologi Informasi USY.
             </p>
 
             <div className="space-y-3 pt-1">
@@ -511,8 +514,8 @@ export function AuthGate({
                   {authError}
                 </p>
               )}
-              <p className="text-xs text-[#69708A] dark:text-[#8F96B2]">
-                Akses interaksi dibuka setelah verifikasi identitas oleh Pangkalan Data USY. Gratis &amp; tanpa APK.
+              <p className="text-xs text-[#69708A] dark:text-[#8F96B2] leading-relaxed">
+                Ajuan klaim profil dosen/tendik dan registrasi akun bagi mahasiswa akan diverifikasi dulu oleh Tim PDTI. Platform ini sepenuhnya gratis.
               </p>
             </div>
           </div>
@@ -630,7 +633,7 @@ export function AuthGate({
                   <button
                     type="button"
                     onClick={onClearInvite}
-                    className="text-[11px] font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:underline cursor-pointer"
+                    className="text-[11px] font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:opacity-80 transition-opacity cursor-pointer"
                   >
                     Tutup pemberitahuan undangan
                   </button>

@@ -60,6 +60,7 @@ import {
   sanitizeAvatarUrl,
   sanitizeBannerUrl,
 } from '../lib/imageUtils';
+import { CharCountdown } from './CharCountdown';
 import { ImageCropModal } from './ImageCropModal';
 import { MentionPopover } from './MentionTools';
 import { PostCard } from './PostCard';
@@ -724,7 +725,7 @@ export function PagesView({
                     <button
                       type="button"
                       onClick={() => onOpenProfile(m.uid, m.displayName)}
-                      className="font-medium text-[#3E4095] dark:text-[#A8ADF7] hover:underline cursor-pointer"
+                      className="font-medium text-[#3E4095] dark:text-[#A8ADF7] hover:opacity-80 transition-opacity cursor-pointer"
                     >
                       {m.displayName}
                     </button>
@@ -1202,14 +1203,17 @@ export function PagesView({
                   className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={posting || !postContent.trim()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Kirim
-              </button>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <CharCountdown current={postContent.length} max={VALIDATION_LIMITS.postContentMax} />
+                <button
+                  type="submit"
+                  disabled={posting || !postContent.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Kirim
+                </button>
+              </div>
             </div>
           </form>
           )

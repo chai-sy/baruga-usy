@@ -27,6 +27,7 @@ import {
   UserPresence,
   UserProfile,
 } from '../types';
+import { CharCountdown } from './CharCountdown';
 import { MentionPopover } from './MentionTools';
 import { PostCard } from './PostCard';
 import { SelectDropdown } from './ui/SelectDropdown';
@@ -420,14 +421,17 @@ export function TimelineView({
                 </label>
               )}
             </div>
-            <button
-              type="submit"
-              disabled={posting || !content.trim()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5" />
-              {posting ? 'Mengirim...' : 'Terbitkan'}
-            </button>
+            <div className="flex items-center gap-2.5">
+              <CharCountdown current={content.length} max={VALIDATION_LIMITS.postContentMax} />
+              <button
+                type="submit"
+                disabled={posting || !content.trim()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {posting ? 'Mengirim...' : 'Terbitkan'}
+              </button>
+            </div>
           </div>
         </form>
       )}

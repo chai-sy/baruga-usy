@@ -172,6 +172,7 @@ export interface NotificationItem {
   commentId?: string;
   read: boolean;
   createdAt?: Timestamp | null;
+  expiresAt?: Timestamp | null;
 }
 
 export interface ReportItem {

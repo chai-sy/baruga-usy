@@ -20,7 +20,7 @@ import {
   NotificationType,
   UserProfile,
 } from '../types';
-import { formatRelativeTime } from '../lib/constants';
+import { formatRelativeTime, NOTIFICATION_LIFETIME_DAYS } from '../lib/constants';
 import { SelectDropdown } from './ui/SelectDropdown';
 
 interface NotificationsViewProps {
@@ -137,7 +137,7 @@ export function NotificationsView({
             )}
           </h1>
           <p className="text-xs text-[#585E75] dark:text-[#9AA1BA]">
-            Sebutan (@tag), siaran resmi, komentar, reaksi, dan jadwal mata kuliah.
+            Sebutan (@tag), siaran resmi, komentar, reaksi, dan jadwal mata kuliah. Tersimpan selama {NOTIFICATION_LIFETIME_DAYS} hari.
           </p>
         </div>
 

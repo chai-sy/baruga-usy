@@ -54,6 +54,7 @@ import {
   hasAdminAccess,
   hasPageManagers,
   isDevAccount,
+  isNotificationExpired,
   isUserOnline,
   LOGO_BARUGA,
   LOGO_USY,
@@ -318,6 +319,27 @@ export default function App() {
     }
   }, []);
 
+  const resetNavigationToHome = useCallback(() => {
+    setActiveTab('beranda');
+    setReturnTab('beranda');
+    setSelectedPageId(null);
+    setActiveChatId(null);
+    setViewedMember(null);
+    setFocusedPostId(null);
+    setFocusedPostCache(null);
+    setLoadingFocusedPost(false);
+    setHighlightedCommentId('');
+    setTimelineSearch('');
+    setActiveHashtag('');
+    setShowMobileSearch(false);
+    setShowSettings(false);
+    try {
+      window.scrollTo({ top: 0 });
+    } catch {
+      // ignore scroll error
+    }
+  }, []);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setAuthError('');
@@ -333,6 +355,8 @@ export default function App() {
         setSharedCourses([]);
         setNotifications([]);
         setUserReactions({});
+        setAuthWallReason(null);
+        resetNavigationToHome();
         chatTimestampsRef.current = {};
         chatListenerPrimedRef.current = false;
         notifIdsRef.current = new Set();
@@ -340,6 +364,7 @@ export default function App() {
         setAuthLoading(false);
         return;
       }
+      resetNavigationToHome();
       try {
         const prof = await fetchProfile(user);
         setProfile(prof);
@@ -348,7 +373,7 @@ export default function App() {
       }
     });
     return unsubscribe;
-  }, [fetchProfile]);
+  }, [fetchProfile, resetNavigationToHome]);
 
   const toMillis = (ts?: { toMillis?: () => number } | null): number => {
     if (ts && typeof ts.toMillis === 'function') return ts.toMillis();
@@ -575,9 +600,25 @@ export default function App() {
     const unsubscribe = onSnapshot(
       q,
       (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }))
+        const nowMs = Date.now();
+        const allItems = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<NotificationItem, 'id'>),
+        }));
+        const expiredItems = allItems.filter((item) => isNotificationExpired(item, nowMs));
+        const list = allItems
+          .filter((item) => !isNotificationExpired(item, nowMs))
           .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+        if (expiredItems.length > 0) {
+          const batch = writeBatch(db);
+          expiredItems.slice(0, 100).forEach((item) => {
+            batch.delete(doc(db, 'notifications', item.id));
+          });
+          batch.commit().catch(() => {
+            // silent background cleanup
+          });
+        }
 
         let hasNewUnread = false;
         const nextIds = new Set<string>();
@@ -954,7 +995,7 @@ export default function App() {
     if (profile) {
       await writeOwnPresence(profile.uid, false);
     }
-    setShowSettings(false);
+    resetNavigationToHome();
     await signOut(auth);
   };
 
@@ -2251,7 +2292,7 @@ export default function App() {
                           setSelectedPageId(null);
                           setActiveTab('page');
                         }}
-                        className="text-xs font-semibold text-[#3E4095] dark:text-[#A8ADF7] hover:underline cursor-pointer"
+                        className="text-xs font-semibold text-[#3E4095] dark:text-[#A8ADF7] hover:opacity-80 transition-opacity cursor-pointer"
                       >
                         Lihat semua
                       </button>
@@ -2445,7 +2486,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={playMessageSound}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#3E4095] dark:text-[#A8ADF7] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#3E4095] dark:text-[#A8ADF7] hover:opacity-80 transition-opacity cursor-pointer"
                   >
                     <Volume2 className="w-3.5 h-3.5" />
                     Tes bunyi notifikasi

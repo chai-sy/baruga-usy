@@ -1,4 +1,4 @@
-import { collection, doc, getDocs, limit, query, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, serverTimestamp, Timestamp, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import {
   formatStudyProgramLabel,
@@ -6,6 +6,7 @@ import {
   isExecutiveLeader,
   makeProdiMentionSlug,
   makeSafeId,
+  NOTIFICATION_LIFETIME_MS,
   STUDY_PROGRAMS,
 } from './constants';
 import { CampusPage, ChatRoom, NotificationType, UserProfile } from '../types';
@@ -66,6 +67,7 @@ export async function dispatchNotifications(draft: NotificationDraft): Promise<v
         targetId: draft.targetId.slice(0, 128),
         read: false,
         createdAt: serverTimestamp(),
+        expiresAt: Timestamp.fromMillis(Date.now() + NOTIFICATION_LIFETIME_MS),
       };
       if (cleanCommentId) {
         payload.commentId = cleanCommentId;

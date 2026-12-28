@@ -266,7 +266,8 @@
         "targetId": { "type": "string", "maxLength": 128 },
         "commentId": { "type": "string", "maxLength": 128, "description": "Optional comment ID for direct comment deep-linking" },
         "read": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time", "description": "Optional expiry timestamp (45 days after creation)" }
       },
       "required": ["recipientId", "senderId", "senderName", "senderRole", "type", "title", "body", "targetType", "targetId", "read", "createdAt"]
     },

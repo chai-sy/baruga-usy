@@ -565,7 +565,7 @@ export function PostCard({
                 <button
                   type="button"
                   onClick={handleOpenAuthorProfileClick}
-                  className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer text-left"
+                  className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] transition-colors cursor-pointer text-left"
                 >
                   {isUnitPost ? post.postedAsLabel : post.authorName}
                 </button>
@@ -576,7 +576,7 @@ export function PostCard({
                 <button
                   type="button"
                   onClick={handleOpenPageClick}
-                  className="inline-flex items-center gap-1 text-sm font-bold leading-snug text-[#3E4095] dark:text-[#C7CCFF] hover:text-[#673A94] dark:hover:text-[#E5C9FF] hover:underline cursor-pointer text-left min-w-0"
+                  className="inline-flex items-center gap-1 text-sm font-bold leading-snug text-[#3E4095] dark:text-[#C7CCFF] hover:text-[#673A94] dark:hover:text-[#E5C9FF] transition-colors cursor-pointer text-left min-w-0"
                 >
                   <span className="truncate max-w-[200px] sm:max-w-none">{pageDisplayName}</span>
                   {linkedPage?.isOfficial && (
@@ -592,7 +592,7 @@ export function PostCard({
                 <button
                   type="button"
                   onClick={handleOpenPageClick}
-                  className="inline-flex items-center gap-1 text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline min-w-0 cursor-pointer text-left"
+                  className="inline-flex items-center gap-1 text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] transition-colors min-w-0 cursor-pointer text-left"
                 >
                   <span className="truncate">{pageDisplayName}</span>
                   {linkedPage?.isOfficial && (
@@ -608,7 +608,7 @@ export function PostCard({
                 <button
                   type="button"
                   onClick={handleAuthorClick}
-                  className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline truncate cursor-pointer text-left"
+                  className="text-sm font-bold leading-snug text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] transition-colors truncate cursor-pointer text-left"
                 >
                   {isUnitPost ? post.postedAsLabel : post.authorName}
                 </button>
@@ -637,7 +637,7 @@ export function PostCard({
                     <button
                       type="button"
                       onClick={handleOpenAuthorProfileClick}
-                      className="font-semibold text-[#4F556D] dark:text-[#C7CCE0] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer text-left"
+                      className="font-semibold text-[#4F556D] dark:text-[#C7CCE0] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] transition-colors cursor-pointer text-left"
                     >
                       {post.authorName}
                     </button>
@@ -856,7 +856,7 @@ export function PostCard({
                   {previewYouTubeId ? 'Video YouTube' : 'Tautan luar'} &middot;{' '}
                   {previewHost || 'situs eksternal'}
                 </div>
-                <div className="text-sm font-semibold text-[#3E4095] dark:text-[#A8ADF7] group-hover:underline truncate">
+                <div className="text-sm font-semibold text-[#3E4095] dark:text-[#A8ADF7] group-hover:text-[#673A94] dark:group-hover:text-[#CFA6F7] transition-colors truncate">
                   {post.linkTitle || previewHost || 'Buka Tautan Lampiran'}
                 </div>
                 {!post.linkTitle && (
@@ -1146,7 +1146,7 @@ export function PostCard({
                 <button
                   type="button"
                   onClick={() => setReplyTarget(null)}
-                  className="hover:underline cursor-pointer"
+                  className="hover:text-[#3E4095] dark:hover:text-[#A8ADF7] transition-colors cursor-pointer"
                 >
                   Batal
                 </button>
@@ -1226,7 +1226,7 @@ function CommentRow({
           <button
             type="button"
             onClick={() => onOpenProfile?.(comment.authorId, comment.authorName)}
-            className="font-bold text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] hover:underline cursor-pointer text-left"
+            className="font-bold text-[#111322] dark:text-[#F1F3FA] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] transition-colors cursor-pointer text-left"
           >
             {comment.authorName}
           </button>

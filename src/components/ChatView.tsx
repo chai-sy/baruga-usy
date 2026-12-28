@@ -952,22 +952,23 @@ export function ChatView({
                         className="hidden"
                       />
                     </button>
-                  ) : (
-                    <UserAvatar
-                      name={chatDisplayName(activeChat)}
-                      photoUrl={chatAvatarPhoto(activeChat)}
-                      variant={activeChat.type === 'group' ? 'pdti-gradient' : 'default'}
-                      isOnline={activeChat.type === 'dm' && presenceMap ? isRoomPeerOnline(activeChat) : undefined}
-                      className="w-9 h-9 shrink-0"
-                    />
-                  )}
+                  ) : null}
 
                   {(() => {
                     const otherUid = getOtherUid(activeChat);
                     const clickable = Boolean(otherUid && onOpenProfile);
-                    const content = (
-                      <>
-                        <div className={`font-bold text-sm truncate ${clickable ? 'group-hover:underline' : ''}`}>
+                    const avatarEl = !isCreatorOfActiveGroup ? (
+                      <UserAvatar
+                        name={chatDisplayName(activeChat)}
+                        photoUrl={chatAvatarPhoto(activeChat)}
+                        variant={activeChat.type === 'group' ? 'pdti-gradient' : 'default'}
+                        isOnline={activeChat.type === 'dm' && presenceMap ? isRoomPeerOnline(activeChat) : undefined}
+                        className={`w-9 h-9 shrink-0 ${clickable ? 'transition-opacity group-hover:opacity-85' : ''}`}
+                      />
+                    ) : null;
+                    const textEl = (
+                      <div className="min-w-0 flex-1">
+                        <div className={`font-bold text-sm truncate ${clickable ? 'group-hover:text-[#3E4095] dark:group-hover:text-[#A8ADF7] transition-colors' : ''}`}>
                           {chatDisplayName(activeChat)}
                         </div>
                         <div
@@ -981,18 +982,23 @@ export function ChatView({
                             ? `${activeChat.participantIds.length} anggota${activeChat.description ? ` · ${activeChat.description}` : ''}`
                             : getRoomPeerStatusText(activeChat)}
                         </div>
-                      </>
+                      </div>
                     );
                     return clickable ? (
                       <button
                         type="button"
                         onClick={() => otherUid && onOpenProfile?.(otherUid, chatDisplayName(activeChat))}
-                        className="group min-w-0 text-left flex-1 cursor-pointer"
+                        aria-label={`Buka profil ${chatDisplayName(activeChat)}`}
+                        className="group flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
                       >
-                        {content}
+                        {avatarEl}
+                        {textEl}
                       </button>
                     ) : (
-                      <div className="min-w-0 flex-1">{content}</div>
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {avatarEl}
+                        {textEl}
+                      </div>
                     );
                   })()}
                 </div>
@@ -1103,7 +1109,7 @@ export function ChatView({
                           <button
                             type="button"
                             onClick={() => onOpenProfile?.(msg.senderId, msg.senderName)}
-                            className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2] hover:underline mb-0.5 px-1 cursor-pointer"
+                            className="text-[11px] font-semibold text-[#69708A] dark:text-[#8F96B2] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] transition-colors mb-0.5 px-1 cursor-pointer"
                           >
                             {msg.senderName}
                           </button>

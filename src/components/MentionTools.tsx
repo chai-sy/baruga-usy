@@ -303,7 +303,7 @@ export function RichTextWithMentionsAndLinks({
                 key={idx}
                 type="button"
                 onClick={() => onHashtagClick(cleanTag)}
-                className="font-semibold text-[#3E4095] dark:text-[#9FA5FF] hover:text-[#C62C90] dark:hover:text-[#F095CE] hover:underline cursor-pointer"
+                className="font-semibold text-[#3E4095] dark:text-[#9FA5FF] hover:text-[#C62C90] dark:hover:text-[#F095CE] transition-colors cursor-pointer"
               >
                 {tok.value}
               </button>
@@ -339,7 +339,7 @@ export function RichTextWithMentionsAndLinks({
                 key={idx}
                 type="button"
                 onClick={() => onOpenProfile(matchedUser.uid, matchedUser.displayName)}
-                className="font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:underline cursor-pointer"
+                className="font-semibold text-[#673A94] dark:text-[#CFA6F7] hover:text-[#C62C90] dark:hover:text-[#F095CE] transition-colors cursor-pointer"
               >
                 {tok.value}
               </button>

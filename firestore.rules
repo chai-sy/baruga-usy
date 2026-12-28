@@ -334,7 +334,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'recipientId', 'senderId', 'senderName', 'senderRole',
-        'type', 'title', 'body', 'targetType', 'targetId', 'commentId', 'read', 'createdAt'
+        'type', 'title', 'body', 'targetType', 'targetId', 'commentId', 'read', 'createdAt', 'expiresAt'
       ]) &&
       isValidId(data.recipientId) &&
       isValidId(data.senderId) &&
@@ -347,7 +347,8 @@ service cloud.firestore {
       data.targetId is string && data.targetId.size() <= 128 &&
       (!('commentId' in data) || (data.commentId is string && data.commentId.size() <= 128 && (data.commentId == '' || isValidId(data.commentId)))) &&
       data.read is bool &&
-      data.createdAt is timestamp;
+      data.createdAt is timestamp &&
+      (!('expiresAt' in data) || data.expiresAt is timestamp);
     }
 
     function isValidReport(data) {
