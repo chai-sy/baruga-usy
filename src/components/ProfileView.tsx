@@ -61,6 +61,7 @@ import {
   sanitizeAvatarUrl,
   sanitizeBannerUrl,
 } from '../lib/imageUtils';
+import { dispatchNotifications } from '../lib/notifications';
 import { CampusPage, PostItem, ProfileInvite, ReactionEmoji, ReportItem, UserProfile } from '../types';
 import { ImageCropModal } from './ImageCropModal';
 import { PostCard } from './PostCard';
@@ -304,6 +305,59 @@ export function ProfileView({
         ...(activeProfile.claimStatus !== 'unclaimed' ? { isAdmin: editIsAdmin } : {}),
       };
       onUserModerated(activeProfile.uid, localPatch);
+
+      if (activeProfile.uid !== currentUser.uid && activeProfile.claimStatus !== 'unclaimed') {
+        const statusText = (s: UserProfile['verificationStatus']) =>
+          s === 'verified' ? 'Terverifikasi' : s === 'rejected' ? 'Ditolak' : 'Menunggu Verifikasi';
+        const idLabel = editRole === 'mahasiswa' ? 'NIM' : 'NUPTK/ID';
+        const changes: string[] = [];
+        if (editStatus !== activeProfile.verificationStatus) {
+          changes.push(`Status berubah menjadi ${statusText(editStatus)}`);
+        }
+        if (editRole !== activeProfile.role) {
+          changes.push(`Peran berubah menjadi ${roleLabel(editRole)}`);
+        }
+        if (Boolean(editIsAdmin) !== Boolean(activeProfile.isAdmin)) {
+          changes.push(editIsAdmin ? 'Akses Admin Panel diaktifkan' : 'Akses Admin Panel dinonaktifkan');
+        }
+        if (cleanName !== activeProfile.displayName) {
+          changes.push(`Nama sekarang ${cleanName}`);
+        }
+        if (cleanId !== activeProfile.nimNidn) {
+          changes.push(`${idLabel} Anda sekarang ${cleanId}`);
+        }
+        if (cleanProdi !== activeProfile.studyProgram) {
+          changes.push(`Prodi/Unit menjadi ${cleanProdi}`);
+        }
+        if (cleanUnit !== (activeProfile.staffUnit || '')) {
+          changes.push(cleanUnit ? `Unit kerja menjadi ${cleanUnit}` : 'Unit kerja dikosongkan');
+        }
+        if (cleanBatch !== (activeProfile.batchYear || '')) {
+          changes.push(cleanBatch ? `Angkatan menjadi ${cleanBatch}` : 'Angkatan dikosongkan');
+        }
+        if (cleanClassGroup !== (activeProfile.classGroup || '')) {
+          changes.push(cleanClassGroup ? `Kelas menjadi ${cleanClassGroup}` : 'Kelas dikosongkan');
+        }
+        if (cleanBio !== (activeProfile.bio || '')) {
+          changes.push('Bio profil diperbarui');
+        }
+        if (changes.length > 0) {
+          const title =
+            changes.length === 1
+              ? changes[0]
+              : 'Data akun Anda diperbarui oleh admin';
+          dispatchNotifications({
+            recipientIds: [activeProfile.uid],
+            sender: currentUser,
+            type: 'system',
+            title,
+            body: changes.join(' · '),
+            targetType: 'profile',
+            targetId: activeProfile.uid,
+          }).catch(() => {});
+        }
+      }
+
       setEditMsg('Perubahan profil berhasil disimpan.');
       setTimeout(() => {
         setShowAdminEdit(false);
@@ -912,6 +966,16 @@ export function ProfileView({
         onUserReset(activeProfile.uid);
       }
 
+      dispatchNotifications({
+        recipientIds: [activeProfile.uid],
+        sender: currentUser,
+        type: 'system',
+        title: 'Profil Anda baru saja direset',
+        body: 'Data profil sebelumnya telah direset oleh admin. Silakan daftar ulang atau klaim kembali profil Anda saat masuk.',
+        targetType: 'profile',
+        targetId: activeProfile.uid,
+      }).catch(() => {});
+
       setConfirmResetProfile(false);
       if (onBackFromMember) onBackFromMember();
     } catch (error) {
@@ -1032,6 +1096,15 @@ export function ProfileView({
           updatedAt: null,
         });
         onUserDeleted(claimSource.uid);
+        dispatchNotifications({
+          recipientIds: [user.uid],
+          sender: currentUser,
+          type: 'system',
+          title: 'Akun Anda telah terverifikasi & terhubung',
+          body: `Klaim profil ${mergedPatch.displayName} disetujui. Selamat datang di Baruga USY.`,
+          targetType: 'profile',
+          targetId: user.uid,
+        }).catch(() => {});
         return;
       }
 
@@ -1047,6 +1120,21 @@ export function ProfileView({
         verifiedBy: currentUser.uid,
         rejectionReason: patch.rejectionReason,
       });
+      dispatchNotifications({
+        recipientIds: [user.uid],
+        sender: currentUser,
+        type: 'system',
+        title:
+          status === 'verified'
+            ? 'Status akun Anda berubah menjadi Terverifikasi'
+            : 'Status akun Anda berubah menjadi Ditolak',
+        body:
+          status === 'verified'
+            ? 'Sekarang Anda dapat menggunakan seluruh fitur Baruga USY.'
+            : patch.rejectionReason,
+        targetType: 'profile',
+        targetId: user.uid,
+      }).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
     }
@@ -1067,16 +1155,34 @@ export function ProfileView({
 
   const handleModeratePage = async (page: CampusPage, status: 'approved' | 'rejected', makeOfficial = false) => {
     try {
+      const rejectionReason = status === 'rejected' ? 'Pengajuan belum memenuhi ketentuan.' : '';
       await updateDoc(doc(db, 'pages', page.id), {
         status,
         isOfficial: makeOfficial ? true : page.isOfficial,
-        rejectionReason: status === 'rejected' ? 'Pengajuan belum memenuhi ketentuan.' : '',
+        rejectionReason,
         updatedAt: serverTimestamp(),
       });
       onPageModerated(page.id, {
         status,
         isOfficial: makeOfficial ? true : page.isOfficial,
       });
+      if (page.creatorId && page.creatorId !== currentUser.uid) {
+        dispatchNotifications({
+          recipientIds: [page.creatorId],
+          sender: currentUser,
+          type: 'system',
+          title:
+            status === 'approved'
+              ? `Pengajuan Laman ${page.name} disetujui`
+              : `Pengajuan Laman ${page.name} ditolak`,
+          body:
+            status === 'approved'
+              ? `Laman ${page.name} sudah aktif${makeOfficial ? ' sebagai Laman resmi' : ''}. Menunggu penunjukan pengelola bila belum ditetapkan.`
+              : rejectionReason,
+          targetType: 'page',
+          targetId: page.id,
+        }).catch(() => {});
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `pages/${page.id}`);
     }

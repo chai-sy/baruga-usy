@@ -18,6 +18,7 @@ import {
   Image as ImageIcon,
   Link2,
   Lock,
+  PenLine,
   Plus,
   Send,
   ShieldCheck,
@@ -44,7 +45,7 @@ import {
   slugifyHandle,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { resolveAndSendMentionNotifications } from '../lib/notifications';
+import { dispatchNotifications, resolveAndSendMentionNotifications } from '../lib/notifications';
 import {
   CampusPage,
   PageAccent,
@@ -357,6 +358,15 @@ export function PagesView({
         updatedAt: serverTimestamp(),
       });
       onPageUpdated(selectedPage.id, { managerIds: nextIds });
+      dispatchNotifications({
+        recipientIds: [selectedManagerUid],
+        sender: currentUser,
+        type: 'system',
+        title: `Anda ditunjuk sebagai pengelola Laman ${selectedPage.name}`,
+        body: `Sekarang Anda dapat mengelola informasi dan membuat kiriman atas nama ${selectedPage.name}.`,
+        targetType: 'page',
+        targetId: selectedPage.id,
+      }).catch(() => {});
       setSelectedManagerUid('');
       setPageDetailMsg('Pengelola Laman berhasil ditambahkan.');
     } catch (error) {
@@ -378,6 +388,15 @@ export function PagesView({
         updatedAt: serverTimestamp(),
       });
       onPageUpdated(selectedPage.id, { managerIds: nextIds });
+      dispatchNotifications({
+        recipientIds: [uid],
+        sender: currentUser,
+        type: 'system',
+        title: `Status pengelola Laman ${selectedPage.name} diperbarui`,
+        body: `Anda tidak lagi terdaftar sebagai pengelola Laman ${selectedPage.name}.`,
+        targetType: 'page',
+        targetId: selectedPage.id,
+      }).catch(() => {});
       setPageDetailMsg('Pengelola Laman telah dilepas.');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `pages/${selectedPage.id}`);
@@ -401,12 +420,18 @@ export function PagesView({
     }
   };
 
+  const isDirectPageManager = (page: CampusPage): boolean =>
+    (Array.isArray(page.managerIds) && page.managerIds.includes(currentUser.uid)) ||
+    page.creatorId === currentUser.uid;
+
   const approvedPages = useMemo(
     () =>
-      pages.filter(
-        (p) => p.status === 'approved' && (categoryFilter === 'Semua' || p.category === categoryFilter)
-      ),
-    [pages, categoryFilter]
+      pages
+        .filter(
+          (p) => p.status === 'approved' && (categoryFilter === 'Semua' || p.category === categoryFilter)
+        )
+        .sort((a, b) => Number(isDirectPageManager(b)) - Number(isDirectPageManager(a))),
+    [pages, categoryFilter, currentUser.uid]
   );
 
   const myProposals = useMemo(
@@ -1108,114 +1133,127 @@ export function PagesView({
           ) : (
             <form
               onSubmit={handlePostToPage}
-              className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 space-y-2.5"
+              className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 sm:p-5 space-y-3"
             >
-            <div className="relative">
-              <textarea
-                rows={2}
-                required
-                maxLength={VALIDATION_LIMITS.postContentMax}
-                value={postContent}
-                onChange={(e) => setPostContent(e.target.value)}
-                placeholder={
-                  canManagePage
-                    ? `Tulis info di ${selectedPage.name} (ketik @semua untuk beritahu pengikut)...`
-                    : `Tulis info atau diskusi di ${selectedPage.name}...`
-                }
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none resize-none"
-              />
-              <MentionPopover
-                text={postContent}
-                currentUser={currentUser}
-                users={allUsers}
-                allowAllTag={canManagePage}
-                allTagHint="Beritahu semua pengikut Laman"
-                onSelect={setPostContent}
-              />
-            </div>
-            <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
-              Kiriman tersimpan selama {POST_LIFETIME_DAYS} hari.
-            </p>
-            {(unitLabel || canManagePage) && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-[#585E75] dark:text-[#9AA1BA]">
-                  Posting sebagai:
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="page-composer-input"
+                  className="inline-flex items-center gap-2 text-sm font-bold text-[#111322] dark:text-[#F1F3FA]"
+                >
+                  <PenLine className="w-4 h-4 text-[#673A94] dark:text-[#CFA6F7]" />
+                  Buat kiriman baru
+                </label>
+                <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate">
+                  di {selectedPage.name}
                 </span>
-                <div className="inline-flex flex-wrap p-0.5 rounded-lg bg-[#F0F2F7] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D]">
+              </div>
+              <div className="relative">
+                <textarea
+                  id="page-composer-input"
+                  rows={4}
+                  required
+                  maxLength={VALIDATION_LIMITS.postContentMax}
+                  value={postContent}
+                  onChange={(e) => setPostContent(e.target.value)}
+                  placeholder={
+                    canManagePage
+                      ? `Tulis info di ${selectedPage.name} (ketik @semua untuk beritahu pengikut)...`
+                      : `Tulis info atau diskusi di ${selectedPage.name}...`
+                  }
+                  className="w-full min-h-[120px] sm:min-h-[96px] px-3.5 py-3 text-sm leading-relaxed rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/35 resize-y"
+                />
+                <MentionPopover
+                  text={postContent}
+                  currentUser={currentUser}
+                  users={allUsers}
+                  allowAllTag={canManagePage}
+                  allTagHint="Beritahu semua pengikut Laman"
+                  onSelect={setPostContent}
+                />
+              </div>
+              <p className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                Kiriman tersimpan selama {POST_LIFETIME_DAYS} hari.
+              </p>
+              {(unitLabel || canManagePage) && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+                  <span className="font-semibold text-[#585E75] dark:text-[#9AA1BA] shrink-0">
+                    Kirim sebagai:
+                  </span>
+                  <div className="flex flex-col sm:inline-flex sm:flex-row gap-1.5 sm:gap-0 sm:p-0.5 sm:rounded-lg sm:bg-[#F0F2F7] sm:dark:bg-[#0F121D] sm:border sm:border-[#E4E7F0] sm:dark:border-[#262B3D]">
+                    <button
+                      type="button"
+                      onClick={() => setPostedAs('personal')}
+                      className={`w-full sm:w-auto text-left sm:text-center px-3 sm:px-2.5 py-2 sm:py-1 rounded-xl sm:rounded-md font-semibold transition-colors cursor-pointer ${
+                        postedAs === 'personal'
+                          ? 'bg-[#3E4095]/10 sm:bg-white dark:bg-[#673A94]/25 sm:dark:bg-[#1E2233] border border-[#3E4095]/30 sm:border-transparent dark:border-[#9B6ED6]/45 sm:dark:border-transparent text-[#3E4095] sm:text-[#111322] dark:text-[#E2D2FF] sm:dark:text-[#F1F3FA] sm:shadow-xs'
+                          : 'bg-[#F6F7FA] sm:bg-transparent dark:bg-[#0F121D] sm:dark:bg-transparent border border-[#E4E7F0] sm:border-transparent dark:border-[#262B3D] sm:dark:border-transparent text-[#585E75] dark:text-[#9AA1BA]'
+                      }`}
+                    >
+                      Pribadi
+                    </button>
+                    {canManagePage && (
+                      <button
+                        type="button"
+                        onClick={() => setPostedAs('page')}
+                        className={`w-full sm:w-auto text-left sm:text-center px-3 sm:px-2.5 py-2 sm:py-1 rounded-xl sm:rounded-md font-semibold transition-colors truncate cursor-pointer ${
+                          postedAs === 'page'
+                            ? 'bg-pdti-gradient border border-transparent text-white shadow-xs'
+                            : 'bg-[#F6F7FA] sm:bg-transparent dark:bg-[#0F121D] sm:dark:bg-transparent border border-[#E4E7F0] sm:border-transparent dark:border-[#262B3D] sm:dark:border-transparent text-[#585E75] dark:text-[#9AA1BA]'
+                        }`}
+                      >
+                        Laman: {selectedPage.name}
+                      </button>
+                    )}
+                    {unitLabel && unitLabel !== selectedPage.name && (
+                      <button
+                        type="button"
+                        onClick={() => setPostedAs('unit')}
+                        className={`w-full sm:w-auto text-left sm:text-center px-3 sm:px-2.5 py-2 sm:py-1 rounded-xl sm:rounded-md font-semibold transition-colors truncate cursor-pointer ${
+                          postedAs === 'unit'
+                            ? 'bg-pdti-gradient border border-transparent text-white shadow-xs'
+                            : 'bg-[#F6F7FA] sm:bg-transparent dark:bg-[#0F121D] sm:dark:bg-transparent border border-[#E4E7F0] sm:border-transparent dark:border-[#262B3D] sm:dark:border-transparent text-[#585E75] dark:text-[#9AA1BA]'
+                        }`}
+                      >
+                        Unit: {unitLabel}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 min-w-0">
+                  <SelectDropdown
+                    value={postCat}
+                    onChange={(v) => setPostCat(v as PostCategory)}
+                    ariaLabel="Kategori kiriman"
+                    className="w-full sm:w-36 shrink-0"
+                    buttonClassName="py-2 sm:py-1.5 px-3 sm:px-2.5 rounded-xl sm:rounded-lg"
+                    options={POST_CATEGORIES.filter((c) => isAdmin || canManagePage || c !== 'Pengumuman').map((c) => ({
+                      value: c,
+                      label: c,
+                    }))}
+                  />
+                  <input
+                    type="url"
+                    value={linkUrl}
+                    onChange={(e) => setLinkUrl(e.target.value)}
+                    placeholder="Tautan (opsional)"
+                    className="flex-1 min-w-0 px-3 sm:px-2.5 py-2 sm:py-1.5 text-xs rounded-xl sm:rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2.5 shrink-0">
+                  <CharCountdown current={postContent.length} max={VALIDATION_LIMITS.postContentMax} />
                   <button
-                    type="button"
-                    onClick={() => setPostedAs('personal')}
-                    className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
-                      postedAs === 'personal'
-                        ? 'bg-white dark:bg-[#1E2233] text-[#111322] dark:text-[#F1F3FA] shadow-xs'
-                        : 'text-[#585E75] dark:text-[#9AA1BA]'
-                    }`}
+                    type="submit"
+                    disabled={posting || !postContent.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                   >
-                    Pribadi
+                    <Send className="w-3.5 h-3.5" />
+                    Kirim
                   </button>
-                  {canManagePage && (
-                    <button
-                      type="button"
-                      onClick={() => setPostedAs('page')}
-                      className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
-                        postedAs === 'page'
-                          ? 'bg-pdti-gradient text-white shadow-xs'
-                          : 'text-[#585E75] dark:text-[#9AA1BA]'
-                      }`}
-                    >
-                      Laman: {selectedPage.name}
-                    </button>
-                  )}
-                  {unitLabel && unitLabel !== selectedPage.name && (
-                    <button
-                      type="button"
-                      onClick={() => setPostedAs('unit')}
-                      className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
-                        postedAs === 'unit'
-                          ? 'bg-pdti-gradient text-white shadow-xs'
-                          : 'text-[#585E75] dark:text-[#9AA1BA]'
-                      }`}
-                    >
-                      Unit: {unitLabel}
-                    </button>
-                  )}
                 </div>
               </div>
-            )}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                <SelectDropdown
-                  value={postCat}
-                  onChange={(v) => setPostCat(v as PostCategory)}
-                  ariaLabel="Kategori kiriman"
-                  className="w-36 shrink-0"
-                  buttonClassName="py-1.5 px-2.5 rounded-lg"
-                  options={POST_CATEGORIES.filter((c) => isAdmin || canManagePage || c !== 'Pengumuman').map((c) => ({
-                    value: c,
-                    label: c,
-                  }))}
-                />
-                <input
-                  type="url"
-                  value={linkUrl}
-                  onChange={(e) => setLinkUrl(e.target.value)}
-                  placeholder="Tautan (opsional)"
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
-                />
-              </div>
-              <div className="flex items-center gap-2.5 shrink-0">
-                <CharCountdown current={postContent.length} max={VALIDATION_LIMITS.postContentMax} />
-                <button
-                  type="submit"
-                  disabled={posting || !postContent.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Kirim
-                </button>
-              </div>
-            </div>
-          </form>
+            </form>
           )
         )}
 
@@ -1470,10 +1508,15 @@ export function PagesView({
             const sw = ACCENT_SWATCHES[pg.accent] || ACCENT_SWATCHES.indigo;
             const isFollowing = followedPageIds.has(pg.id);
             const hasManagers = hasPageManagers(pg);
+            const isMineManaged = isDirectPageManager(pg);
             return (
               <div
                 key={pg.id}
-                className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#673A94]/40 transition-colors"
+                className={`bg-white dark:bg-[#151824] border rounded-2xl overflow-hidden flex flex-col justify-between transition-colors ${
+                  isMineManaged
+                    ? 'border-[#673A94]/40 dark:border-[#9B6ED6]/45 hover:border-[#673A94]/65'
+                    : 'border-[#E4E7F0] dark:border-[#262B3D] hover:border-[#673A94]/40'
+                }`}
               >
                 {pg.bannerUrl && (
                   <button
@@ -1530,6 +1573,12 @@ export function PagesView({
                       </div>
                     </div>
                   </div>
+                  {isMineManaged && (
+                    <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#673A94] dark:text-[#CFA6F7]">
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      Dikelola oleh Anda
+                    </div>
+                  )}
                   <p className="text-xs text-[#4F556D] dark:text-[#AEB4CC] line-clamp-2 leading-relaxed">
                     {pg.description}
                   </p>

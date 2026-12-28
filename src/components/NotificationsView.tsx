@@ -8,8 +8,8 @@ import {
   Clock3,
   Heart,
   Megaphone,
-  MessageCircle,
   MessageSquareText,
+  ShieldCheck,
   Trash2,
   User as UserIcon,
 } from 'lucide-react';
@@ -58,7 +58,7 @@ function iconForNotification(type: NotificationType) {
     case 'class_schedule':
       return { Icon: CalendarClock, tone: 'bg-[#1D6F91]/12 text-[#1D6F91] dark:text-[#7CCBE8]' };
     case 'system':
-      return { Icon: MessageCircle, tone: 'bg-[#3E4095]/12 text-[#3E4095] dark:text-[#A8ADF7]' };
+      return { Icon: ShieldCheck, tone: 'bg-[#3E4095]/12 text-[#3E4095] dark:text-[#A8ADF7]' };
     default:
       return { Icon: Bell, tone: 'bg-[#673A94]/12 text-[#673A94] dark:text-[#D5B8FF]' };
   }
