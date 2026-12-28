@@ -1175,18 +1175,18 @@ export function PagesView({
                 Kiriman tersimpan selama {POST_LIFETIME_DAYS} hari.
               </p>
               {(unitLabel || canManagePage) && (
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
-                  <span className="font-semibold text-[#585E75] dark:text-[#9AA1BA] shrink-0">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-[#585E75] dark:text-[#9AA1BA] shrink-0 whitespace-nowrap">
                     Kirim sebagai:
                   </span>
-                  <div className="flex flex-col sm:inline-flex sm:flex-row gap-1.5 sm:gap-0 sm:p-0.5 sm:rounded-lg sm:bg-[#F0F2F7] sm:dark:bg-[#0F121D] sm:border sm:border-[#E4E7F0] sm:dark:border-[#262B3D]">
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F0F2F7] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] overflow-x-auto max-w-full">
                     <button
                       type="button"
                       onClick={() => setPostedAs('personal')}
-                      className={`w-full sm:w-auto text-left sm:text-center px-3 sm:px-2.5 py-2 sm:py-1 rounded-xl sm:rounded-md font-semibold transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         postedAs === 'personal'
-                          ? 'bg-[#3E4095]/10 sm:bg-white dark:bg-[#673A94]/25 sm:dark:bg-[#1E2233] border border-[#3E4095]/30 sm:border-transparent dark:border-[#9B6ED6]/45 sm:dark:border-transparent text-[#3E4095] sm:text-[#111322] dark:text-[#E2D2FF] sm:dark:text-[#F1F3FA] sm:shadow-xs'
-                          : 'bg-[#F6F7FA] sm:bg-transparent dark:bg-[#0F121D] sm:dark:bg-transparent border border-[#E4E7F0] sm:border-transparent dark:border-[#262B3D] sm:dark:border-transparent text-[#585E75] dark:text-[#9AA1BA]'
+                          ? 'bg-white dark:bg-[#1E2233] text-[#111322] dark:text-[#F1F3FA] shadow-xs'
+                          : 'text-[#585E75] dark:text-[#9AA1BA]'
                       }`}
                     >
                       Pribadi
@@ -1195,26 +1195,28 @@ export function PagesView({
                       <button
                         type="button"
                         onClick={() => setPostedAs('page')}
-                        className={`w-full sm:w-auto text-left sm:text-center px-3 sm:px-2.5 py-2 sm:py-1 rounded-xl sm:rounded-md font-semibold transition-colors truncate cursor-pointer ${
+                        title={`Atas nama Laman: ${selectedPage.name}`}
+                        className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                           postedAs === 'page'
-                            ? 'bg-pdti-gradient border border-transparent text-white shadow-xs'
-                            : 'bg-[#F6F7FA] sm:bg-transparent dark:bg-[#0F121D] sm:dark:bg-transparent border border-[#E4E7F0] sm:border-transparent dark:border-[#262B3D] sm:dark:border-transparent text-[#585E75] dark:text-[#9AA1BA]'
+                            ? 'bg-pdti-gradient text-white shadow-xs'
+                            : 'text-[#585E75] dark:text-[#9AA1BA]'
                         }`}
                       >
-                        Laman: {selectedPage.name}
+                        Admin
                       </button>
                     )}
                     {unitLabel && unitLabel !== selectedPage.name && (
                       <button
                         type="button"
                         onClick={() => setPostedAs('unit')}
-                        className={`w-full sm:w-auto text-left sm:text-center px-3 sm:px-2.5 py-2 sm:py-1 rounded-xl sm:rounded-md font-semibold transition-colors truncate cursor-pointer ${
+                        title={`Atas nama Unit: ${unitLabel}`}
+                        className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                           postedAs === 'unit'
-                            ? 'bg-pdti-gradient border border-transparent text-white shadow-xs'
-                            : 'bg-[#F6F7FA] sm:bg-transparent dark:bg-[#0F121D] sm:dark:bg-transparent border border-[#E4E7F0] sm:border-transparent dark:border-[#262B3D] sm:dark:border-transparent text-[#585E75] dark:text-[#9AA1BA]'
+                            ? 'bg-pdti-gradient text-white shadow-xs'
+                            : 'text-[#585E75] dark:text-[#9AA1BA]'
                         }`}
                       >
-                        Unit: {unitLabel}
+                        Unit
                       </button>
                     )}
                   </div>

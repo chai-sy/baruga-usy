@@ -5,6 +5,7 @@ import {
   DocumentData,
   getDocs,
   limit,
+  orderBy,
   query,
   QueryDocumentSnapshot,
   startAfter,
@@ -75,15 +76,35 @@ export function PublicTimelineView({
     return 0;
   };
 
+  const orderedDescRef = React.useRef(true);
+
   const loadPreviewPosts = useCallback(async () => {
     setLoading(true);
     try {
-      const q = query(
-        collection(db, 'posts'),
-        where('status', '==', 'active'),
-        limit(PREVIEW_PAGE_SIZE)
-      );
-      const snap = await getDocs(q);
+      let snap;
+      try {
+        snap = await getDocs(
+          query(
+            collection(db, 'posts'),
+            where('status', '==', 'active'),
+            orderBy('createdAt', 'desc'),
+            limit(PREVIEW_PAGE_SIZE)
+          )
+        );
+        orderedDescRef.current = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        const code = (err as { code?: string } | null)?.code || '';
+        if (!(code === 'failed-precondition' || msg.includes('index'))) throw err;
+        orderedDescRef.current = false;
+        snap = await getDocs(
+          query(
+            collection(db, 'posts'),
+            where('status', '==', 'active'),
+            limit(PREVIEW_PAGE_SIZE)
+          )
+        );
+      }
       const list = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<PostItem, 'id'>) }))
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -105,12 +126,20 @@ export function PublicTimelineView({
   const handleLoadMore = async () => {
     if (!lastDoc) return;
     try {
-      const q = query(
-        collection(db, 'posts'),
-        where('status', '==', 'active'),
-        startAfter(lastDoc),
-        limit(PREVIEW_PAGE_SIZE)
-      );
+      const q = orderedDescRef.current
+        ? query(
+            collection(db, 'posts'),
+            where('status', '==', 'active'),
+            orderBy('createdAt', 'desc'),
+            startAfter(lastDoc),
+            limit(PREVIEW_PAGE_SIZE)
+          )
+        : query(
+            collection(db, 'posts'),
+            where('status', '==', 'active'),
+            startAfter(lastDoc),
+            limit(PREVIEW_PAGE_SIZE)
+          );
       const snap = await getDocs(q);
       const more = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PostItem, 'id'>) }));
       setPosts((prev) => {

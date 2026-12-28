@@ -15,6 +15,7 @@ import {
   increment,
   limit,
   onSnapshot,
+  orderBy,
   QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
@@ -443,16 +444,53 @@ export default function App() {
     setClassReminderPreference(pref);
   }, []);
 
+  const lastTabRefreshRef = useRef<Record<string, number>>({});
+  const tabRefreshBusyRef = useRef<Record<string, boolean>>({});
+  const prevTabRef = useRef<AppTab | null>(null);
+  const postsOrderedDescRef = useRef<boolean>(true);
+
+  const fetchPostsPage = useCallback(
+    async (isAdmin: boolean, pageSize: number, cursor?: QueryDocumentSnapshot<DocumentData> | null) => {
+      const tryOrdered = !cursor || postsOrderedDescRef.current;
+      if (tryOrdered) {
+        try {
+          const constraints = isAdmin
+            ? cursor
+              ? [orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize)]
+              : [orderBy('createdAt', 'desc'), limit(pageSize)]
+            : cursor
+            ? [where('status', '==', 'active'), orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize)]
+            : [where('status', '==', 'active'), orderBy('createdAt', 'desc'), limit(pageSize)];
+          const snap = await getDocs(query(collection(db, 'posts'), ...constraints));
+          postsOrderedDescRef.current = true;
+          return snap;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          const code = (err as { code?: string } | null)?.code || '';
+          const isIndexError = code === 'failed-precondition' || msg.includes('index');
+          if (!isIndexError || cursor) throw err;
+          postsOrderedDescRef.current = false;
+        }
+      }
+      const fallbackConstraints = isAdmin
+        ? cursor
+          ? [startAfter(cursor), limit(pageSize)]
+          : [limit(pageSize)]
+        : cursor
+        ? [where('status', '==', 'active'), startAfter(cursor), limit(pageSize)]
+        : [where('status', '==', 'active'), limit(pageSize)];
+      return getDocs(query(collection(db, 'posts'), ...fallbackConstraints));
+    },
+    []
+  );
+
   // Load verified workspace data ONCE on verification (quota-efficient getDocs, no idle listeners!)
-  const loadWorkspaceData = useCallback(async (prof: UserProfile) => {
+  const loadWorkspaceData = useCallback(async (prof: UserProfile, options?: { silent?: boolean }) => {
     const isAdmin = hasAdminAccess(prof);
     if (prof.verificationStatus !== 'verified' && !isAdmin) return;
-    setLoadingData(true);
+    if (!options?.silent) setLoadingData(true);
     try {
       // Load posts, pages, and users in parallel so posts never render with missing author/page photos
-      const postsQuery = isAdmin
-        ? query(collection(db, 'posts'), limit(POST_PAGE_SIZE))
-        : query(collection(db, 'posts'), where('status', '==', 'active'), limit(POST_PAGE_SIZE));
       const usersQuery = isAdmin
         ? query(collection(db, 'users'), limit(200))
         : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150));
@@ -480,7 +518,7 @@ export default function App() {
           });
 
       const [postSnap, rawPages, userSnap, bmSnap, courseSnap, repSnap] = await Promise.all([
-        getDocs(postsQuery),
+        fetchPostsPage(isAdmin, POST_PAGE_SIZE),
         pagesPromise,
         getDocs(usersQuery),
         getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50))),
@@ -511,18 +549,135 @@ export default function App() {
       if (isAdmin && repSnap) {
         setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportItem, 'id'>) })));
       }
+      const now = Date.now();
+      lastTabRefreshRef.current = {
+        beranda: now,
+        page: now,
+        akademik: now,
+        pesan: now,
+        profil: now,
+        admin: now,
+      };
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'workspace_initial_load');
     } finally {
-      setLoadingData(false);
+      if (!options?.silent) setLoadingData(false);
     }
-  }, []);
+  }, [fetchPostsPage]);
 
   useEffect(() => {
     if (profile && (profile.verificationStatus === 'verified' || hasAdminAccess(profile))) {
       loadWorkspaceData(profile);
     }
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, loadWorkspaceData]);
+
+  // Silently refresh fresh data whenever the user switches tabs (short per-tab cooldown preserves Firestore quota)
+  const refreshTabData = useCallback(async (tab: AppTab, prof: UserProfile) => {
+    const isAdmin = hasAdminAccess(prof);
+    if (prof.verificationStatus !== 'verified' && !isAdmin) return;
+    if (tab === 'notifikasi') return; // notifications are already real-time onSnapshot
+
+    const now = Date.now();
+    const last = lastTabRefreshRef.current[tab] || 0;
+    if (tabRefreshBusyRef.current[tab] || now - last < 4000) return;
+
+    tabRefreshBusyRef.current[tab] = true;
+    lastTabRefreshRef.current[tab] = now;
+    try {
+      const fetchPosts = async () => {
+        const postSnap = await fetchPostsPage(isAdmin, POST_PAGE_SIZE);
+        const loadedPosts = postSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<PostItem, 'id'>) }))
+          .filter((p) => isAdmin || p.status === 'active')
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setPosts(loadedPosts);
+        setLastPostDoc(postSnap.docs[postSnap.docs.length - 1] || null);
+        setHasMorePosts(postSnap.docs.length >= POST_PAGE_SIZE);
+      };
+
+      const fetchPages = async () => {
+        const rawPages = isAdmin
+          ? await getDocs(query(collection(db, 'pages'), limit(60))).then((pSnap) => {
+              const pageMap = new Map<string, CampusPage>();
+              pSnap.docs.forEach((d) =>
+                pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+              );
+              return Array.from(pageMap.values());
+            })
+          : await Promise.all([
+              getDocs(query(collection(db, 'pages'), where('status', '==', 'approved'), limit(50))),
+              getDocs(query(collection(db, 'pages'), where('creatorId', '==', prof.uid), limit(15))),
+            ]).then(([approvedSnap, mineSnap]) => {
+              const pageMap = new Map<string, CampusPage>();
+              approvedSnap.docs.forEach((d) =>
+                pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+              );
+              mineSnap.docs.forEach((d) =>
+                pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+              );
+              return Array.from(pageMap.values());
+            });
+        setPages(rawPages.sort((a, b) => (b.followerCount || 0) - (a.followerCount || 0)));
+      };
+
+      const fetchUsers = async () => {
+        const usersQuery = isAdmin
+          ? query(collection(db, 'users'), limit(200))
+          : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150));
+        const userSnap = await getDocs(usersQuery);
+        setUsers(userSnap.docs.map((d) => d.data() as UserProfile));
+      };
+
+      if (tab === 'beranda') {
+        const [, bmSnap] = await Promise.all([
+          fetchPosts(),
+          getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50))).catch(() => null),
+        ]);
+        if (bmSnap) {
+          setBookmarkedPostIds(new Set(bmSnap.docs.map((d) => d.id)));
+        }
+      } else if (tab === 'page') {
+        await Promise.all([fetchPages(), fetchPosts()]);
+      } else if (tab === 'akademik') {
+        const courseSnap = await getDocs(query(collection(db, 'courses'), limit(100))).catch(() => null);
+        if (courseSnap) {
+          setSharedCourses(
+            courseSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SharedCourseSchedule, 'id'>) }))
+          );
+        }
+      } else if (tab === 'pesan') {
+        // chats list is already live via onSnapshot; refresh peers so new members/avatars stay current
+        await fetchUsers();
+      } else if (tab === 'profil' || tab === 'admin') {
+        const repPromise = isAdmin
+          ? getDocs(query(collection(db, 'reports'), limit(50))).catch(() => null)
+          : Promise.resolve(null);
+        const [, , , repSnap] = await Promise.all([fetchUsers(), fetchPages(), fetchPosts(), repPromise]);
+        if (isAdmin && repSnap) {
+          setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportItem, 'id'>) })));
+        }
+      }
+    } catch {
+      // keep existing UI data if silent background refresh fails
+    } finally {
+      tabRefreshBusyRef.current[tab] = false;
+    }
+  }, [fetchPostsPage]);
+
+  useEffect(() => {
+    if (prevTabRef.current === null) {
+      prevTabRef.current = activeTab;
+      return;
+    }
+    if (prevTabRef.current === activeTab) return;
+    prevTabRef.current = activeTab;
+    if (activeTab === 'beranda') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    if (profile && (profile.verificationStatus === 'verified' || hasAdminAccess(profile))) {
+      void refreshTabData(activeTab, profile);
+    }
+  }, [activeTab, profile, refreshTabData]);
 
   // Compact online presence heartbeat (separate 100-byte docs to preserve Firestore write quota)
   const writeOwnPresence = useCallback(async (uid: string, online: boolean) => {
@@ -952,15 +1107,7 @@ export default function App() {
     if (!profile || !lastPostDoc) return;
     const isAdmin = hasAdminAccess(profile);
     try {
-      const q = isAdmin
-        ? query(collection(db, 'posts'), startAfter(lastPostDoc), limit(POST_PAGE_SIZE))
-        : query(
-            collection(db, 'posts'),
-            where('status', '==', 'active'),
-            startAfter(lastPostDoc),
-            limit(POST_PAGE_SIZE)
-          );
-      const snap = await getDocs(q);
+      const snap = await fetchPostsPage(isAdmin, POST_PAGE_SIZE, lastPostDoc);
       const more = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<PostItem, 'id'>) }))
         .filter((p) => isAdmin || p.status === 'active');
@@ -1390,7 +1537,7 @@ export default function App() {
     if (!profile || profile.verificationStatus !== 'verified' || isRefreshing) return;
     setIsRefreshing(true);
     try {
-      await loadWorkspaceData(profile);
+      await loadWorkspaceData(profile, { silent: true });
       setRefreshToast(true);
       if (refreshToastTimerRef.current) window.clearTimeout(refreshToastTimerRef.current);
       refreshToastTimerRef.current = window.setTimeout(() => setRefreshToast(false), 1600);
