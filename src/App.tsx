@@ -1355,17 +1355,22 @@ export default function App() {
     [notifications]
   );
 
-  const unreadChatCount = useMemo(() => {
-    if (!profile) return 0;
-    return chats.filter((room) => {
-      if (!room.lastSenderName || room.lastSenderName === profile.displayName) return false;
+  const unreadChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!profile) return ids;
+    chats.forEach((room) => {
+      if (Array.isArray(room.hiddenBy) && room.hiddenBy.includes(profile.uid)) return;
+      if (!room.lastSenderName || room.lastSenderName === profile.displayName) return;
       const ts = toMillis(room.lastMessageAt);
-      if (ts <= 0) return false;
+      if (ts <= 0) return;
       const seen = chatSeenMap[room.id] || 0;
-      if (activeTab === 'pesan' && activeChatId === room.id) return false;
-      return ts > seen;
-    }).length;
+      if (activeTab === 'pesan' && activeChatId === room.id) return;
+      if (ts > seen) ids.add(room.id);
+    });
+    return ids;
   }, [chats, profile, chatSeenMap, activeTab, activeChatId]);
+
+  const unreadChatCount = unreadChatIds.size;
 
   const focusedPost = useMemo(() => {
     if (!focusedPostId) return null;
@@ -1627,16 +1632,19 @@ export default function App() {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        if (item.id !== 'page') setSelectedPageId(null);
-                        if (item.id === 'profil') setViewedMember(null);
-                        if (item.id === 'beranda') {
-                          setFocusedPostId(null);
-                          setFocusedPostCache(null);
-                          setHighlightedCommentId('');
-                        }
-                      }}
+                        onClick={() => {
+                          if (item.id === 'pesan' && activeTab !== 'pesan' && unreadChatCount > 0) {
+                            setActiveChatId(null);
+                          }
+                          setActiveTab(item.id);
+                          if (item.id !== 'page') setSelectedPageId(null);
+                          if (item.id === 'profil') setViewedMember(null);
+                          if (item.id === 'beranda') {
+                            setFocusedPostId(null);
+                            setFocusedPostCache(null);
+                            setHighlightedCommentId('');
+                          }
+                        }}
                       className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                         active
                           ? 'bg-pdti-gradient text-white shadow-xs'
@@ -2139,6 +2147,7 @@ export default function App() {
                   members={users}
                   presenceMap={presenceMap}
                   activeChatId={activeChatId}
+                  unreadChatIds={unreadChatIds}
                   onSelectChat={(chatId) => {
                     if (chatId) markChatSeen(chatId);
                     setActiveChatId(chatId);
@@ -2368,6 +2377,9 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => {
+                    if (item.id === 'pesan' && activeTab !== 'pesan' && unreadChatCount > 0) {
+                      setActiveChatId(null);
+                    }
                     setActiveTab(item.id);
                     if (item.id !== 'page') setSelectedPageId(null);
                     if (item.id === 'profil') setViewedMember(null);

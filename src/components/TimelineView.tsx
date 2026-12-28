@@ -5,7 +5,7 @@ import {
   setDoc,
   Timestamp,
 } from 'firebase/firestore';
-import { ArrowLeft, Hash, Link2, PenLine, Search, Send, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, Hash, Link2, PenLine, Search, Send, SlidersHorizontal, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   hasAdminAccess,
@@ -104,6 +104,7 @@ export function TimelineView({
     ? 'PDTI USY'
     : '';
   const [filter, setFilter] = useState<'Semua' | 'Diikuti' | PostCategory>('Semua');
+  const [showFilters, setShowFilters] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
 
   const [content, setContent] = useState('');
@@ -471,22 +472,63 @@ export function TimelineView({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5 pb-1">
-          {(['Semua', 'Diikuti', ...POST_CATEGORIES] as const).map((item) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            aria-expanded={showFilters}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+              showFilters || filter !== 'Semua'
+                ? 'bg-[#3E4095]/10 dark:bg-[#673A94]/25 border-[#3E4095]/30 dark:border-[#9B6ED6]/45 text-[#3E4095] dark:text-[#D9C0FF]'
+                : 'bg-white dark:bg-[#151824] border-[#E4E7F0] dark:border-[#262B3D] text-[#4F556D] dark:text-[#AEB4CC] hover:border-[#673A94]/40'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Filter</span>
+            {filter !== 'Semua' && (
+              <span className="inline-flex items-center gap-1 pl-1 border-l border-current/25">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#C62C90] dark:bg-[#F06EC0]" />
+                {filter}
+              </span>
+            )}
+            {showFilters ? (
+              <ChevronUp className="w-3.5 h-3.5 opacity-75" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 opacity-75" />
+            )}
+          </button>
+
+          {filter !== 'Semua' && !showFilters && (
             <button
-              key={item}
               type="button"
-              onClick={() => setFilter(item)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                filter === item
-                  ? 'bg-[#3E4095] dark:bg-[#673A94] text-white'
-                  : 'bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-[#4F556D] dark:text-[#AEB4CC] hover:border-[#673A94]/40'
-              }`}
+              onClick={() => setFilter('Semua')}
+              aria-label="Hapus filter kategori"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-[#69708A] dark:text-[#9AA1BA] hover:text-[#C62C90] transition-colors cursor-pointer"
             >
-              {item}
+              <X className="w-3.5 h-3.5" />
+              Reset
             </button>
-          ))}
+          )}
         </div>
+
+        {showFilters && (
+          <div className="flex flex-wrap items-center gap-1.5 pb-1">
+            {(['Semua', 'Diikuti', ...POST_CATEGORIES] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setFilter(item)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  filter === item
+                    ? 'bg-[#3E4095] dark:bg-[#673A94] text-white'
+                    : 'bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-[#4F556D] dark:text-[#AEB4CC] hover:border-[#673A94]/40'
+                }`}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Feed */}

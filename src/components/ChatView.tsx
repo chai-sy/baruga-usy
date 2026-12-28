@@ -49,6 +49,7 @@ interface ChatViewProps {
   members: UserProfile[];
   presenceMap?: Record<string, UserPresence>;
   activeChatId: string | null;
+  unreadChatIds?: Set<string>;
   onSelectChat: (chatId: string | null) => void;
   onChatCreated: (room: ChatRoom) => void;
   onChatDeleted: (chatId: string) => void;
@@ -74,6 +75,7 @@ export function ChatView({
   members,
   presenceMap,
   activeChatId,
+  unreadChatIds,
   onSelectChat,
   onChatCreated,
   onChatDeleted,
@@ -225,6 +227,21 @@ export function ChatView({
     () => visibleChats.filter((c) => filterType === 'all' || c.type === filterType),
     [visibleChats, filterType]
   );
+
+  const unreadStats = useMemo(() => {
+    let all = 0;
+    let dm = 0;
+    let group = 0;
+    if (unreadChatIds && unreadChatIds.size > 0) {
+      visibleChats.forEach((c) => {
+        if (!unreadChatIds.has(c.id)) return;
+        all += 1;
+        if (c.type === 'dm') dm += 1;
+        else if (c.type === 'group') group += 1;
+      });
+    }
+    return { all, dm, group };
+  }, [visibleChats, unreadChatIds]);
 
   const otherMembers = useMemo(
     () =>
@@ -835,26 +852,48 @@ export function ChatView({
         >
           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F0F2F7] dark:bg-[#0F121D] shrink-0">
             {([
-              ['all', 'Semua'],
-              ['dm', 'Pribadi'],
-              ['group', 'Grup'],
-            ] as const).map(([key, label]) => (
+              ['all', 'Semua', unreadStats.all],
+              ['dm', 'Pribadi', unreadStats.dm],
+              ['group', 'Grup', unreadStats.group],
+            ] as const).map(([key, label, tabUnread]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setFilterType(key)}
-                className={`py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                className={`py-1.5 text-xs font-semibold rounded-lg cursor-pointer inline-flex items-center justify-center gap-1.5 ${
                   filterType === key
                     ? 'bg-white dark:bg-[#1E2233] text-[#3E4095] dark:text-[#C7CCFF] shadow-xs'
                     : 'text-[#585E75] dark:text-[#9AA1BA]'
                 }`}
               >
-                {label}
+                <span>{label}</span>
+                {tabUnread > 0 && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[#C62C90] dark:bg-[#F06EC0] shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             ))}
           </div>
 
-          <div className="flex-1 space-y-1 overflow-y-auto min-h-0">
+          {unreadStats.all > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilterType('all')}
+              className="shrink-0 w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#C62C90]/[0.09] dark:bg-[#C62C90]/[0.18] border border-[#C62C90]/30 dark:border-[#F06EC0]/35 text-xs font-semibold text-[#A51D75] dark:text-[#F8A8DC] hover:bg-[#C62C90]/[0.14] dark:hover:bg-[#C62C90]/[0.24] transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-[#C62C90] dark:bg-[#F06EC0] animate-pulse shrink-0" />
+                <span className="truncate">{unreadStats.all} percakapan belum dibaca</span>
+              </span>
+              {filterType !== 'all' && unreadStats[filterType] === 0 && (
+                <span className="text-[11px] font-bold shrink-0">Lihat</span>
+              )}
+            </button>
+          )}
+
+          <div className="flex-1 space-y-1.5 overflow-y-auto min-h-0">
             {filteredChats.length === 0 ? (
               <div className="py-10 px-3 text-center text-xs text-[#69708A] dark:text-[#8F96B2]">
                 Belum ada percakapan. Klik <strong>Pesan Baru</strong> atau <strong>Grup Baru</strong> untuk mulai mengobrol.
@@ -863,15 +902,18 @@ export function ChatView({
               filteredChats.map((room) => {
                 const title = chatDisplayName(room);
                 const selected = room.id === activeChatId;
+                const isUnread = Boolean(unreadChatIds?.has(room.id));
                 return (
                   <button
                     key={room.id}
                     type="button"
                     onClick={() => onSelectChat(room.id)}
-                    className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'bg-[#3E4095]/10 dark:bg-[#673A94]/25'
-                        : 'hover:bg-[#F5F6FA] dark:hover:bg-[#1B1F2E]'
+                    className={`relative w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                      isUnread
+                        ? 'bg-[#C62C90]/[0.09] dark:bg-[#C62C90]/[0.18] border border-[#C62C90]/35 dark:border-[#F06EC0]/40 border-l-[3px] border-l-[#C62C90] dark:border-l-[#F06EC0] hover:bg-[#C62C90]/[0.14] dark:hover:bg-[#C62C90]/[0.25]'
+                        : selected
+                        ? 'bg-[#3E4095]/10 dark:bg-[#673A94]/25 border border-transparent'
+                        : 'border border-transparent hover:bg-[#F5F6FA] dark:hover:bg-[#1B1F2E]'
                     }`}
                   >
                     <UserAvatar
@@ -883,15 +925,42 @@ export function ChatView({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-bold truncate">{title}</span>
-                        <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2] tabular-nums shrink-0">
+                        <span
+                          className={`text-sm truncate ${
+                            isUnread
+                              ? 'font-extrabold text-[#111322] dark:text-white'
+                              : 'font-bold'
+                          }`}
+                        >
+                          {title}
+                        </span>
+                        <span
+                          className={`text-[11px] tabular-nums shrink-0 ${
+                            isUnread
+                              ? 'font-bold text-[#C62C90] dark:text-[#F48FD0]'
+                              : 'text-[#69708A] dark:text-[#8F96B2]'
+                          }`}
+                        >
                           {formatRelativeTime(room.lastMessageAt)}
                         </span>
                       </div>
-                      <div className="text-xs text-[#585E75] dark:text-[#9AA1BA] truncate">
-                        {room.type === 'group' && room.lastSenderName
-                          ? `${room.lastSenderName}: ${room.lastMessage}`
-                          : room.lastMessage}
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <div
+                          className={`text-xs truncate min-w-0 ${
+                            isUnread
+                              ? 'font-semibold text-[#2A2E42] dark:text-[#F1F3FA]'
+                              : 'text-[#585E75] dark:text-[#9AA1BA]'
+                          }`}
+                        >
+                          {room.type === 'group' && room.lastSenderName
+                            ? `${room.lastSenderName}: ${room.lastMessage}`
+                            : room.lastMessage}
+                        </div>
+                        {isUnread && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#C62C90] text-white text-[10px] font-bold leading-none shrink-0">
+                            Baru
+                          </span>
+                        )}
                       </div>
                     </div>
                   </button>

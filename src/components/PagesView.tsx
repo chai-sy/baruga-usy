@@ -576,9 +576,9 @@ export function PagesView({
           Semua Laman Kampus
         </button>
 
-        <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl overflow-hidden">
+        <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl">
           {selectedPage.bannerUrl ? (
-            <div className={`relative h-36 sm:h-48 ${sw.bg} overflow-hidden`}>
+            <div className={`relative h-36 sm:h-48 ${sw.bg} overflow-hidden rounded-t-2xl`}>
               <img
                 src={selectedPage.bannerUrl}
                 alt={`Banner ${selectedPage.name}`}
@@ -587,7 +587,7 @@ export function PagesView({
               />
             </div>
           ) : (
-            <div className={`h-20 ${sw.bg}`} />
+            <div className={`h-20 ${sw.bg} rounded-t-2xl`} />
           )}
           <div className="p-5 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">

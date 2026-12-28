@@ -12,6 +12,8 @@ import {
 } from 'firebase/firestore';
 import {
   CalendarDays,
+  ChevronDown,
+  ChevronUp,
   Clock3,
   Home,
   LayoutGrid,
@@ -19,8 +21,10 @@ import {
   MessageCircle,
   Moon,
   PenLine,
+  SlidersHorizontal,
   Sun,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
 import {
@@ -59,6 +63,7 @@ export function PublicTimelineView({
   const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [filter, setFilter] = useState<'Semua' | PostCategory>('Semua');
+  const [showFilters, setShowFilters] = useState(false);
   const [heroError, setHeroError] = useState(false);
 
   useEffect(() => {
@@ -305,31 +310,73 @@ export function PublicTimelineView({
             </div>
 
             {/* Feed Header + Composer Trigger */}
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
-                {(['Semua', ...POST_CATEGORIES] as const).map((item) => (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <button
-                    key={item}
                     type="button"
-                    onClick={() => setFilter(item)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      filter === item
-                        ? 'bg-[#3E4095] dark:bg-[#673A94] text-white'
-                        : 'bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-[#4F556D] dark:text-[#AEB4CC] hover:border-[#673A94]/40'
+                    onClick={() => setShowFilters((v) => !v)}
+                    aria-expanded={showFilters}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+                      showFilters || filter !== 'Semua'
+                        ? 'bg-[#3E4095]/10 dark:bg-[#673A94]/25 border-[#3E4095]/30 dark:border-[#9B6ED6]/45 text-[#3E4095] dark:text-[#D9C0FF]'
+                        : 'bg-white dark:bg-[#151824] border-[#E4E7F0] dark:border-[#262B3D] text-[#4F556D] dark:text-[#AEB4CC] hover:border-[#673A94]/40'
                     }`}
                   >
-                    {item}
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Filter</span>
+                    {filter !== 'Semua' && (
+                      <span className="inline-flex items-center gap-1 pl-1 border-l border-current/25">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#C62C90] dark:bg-[#F06EC0]" />
+                        {filter}
+                      </span>
+                    )}
+                    {showFilters ? (
+                      <ChevronUp className="w-3.5 h-3.5 opacity-75" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 opacity-75" />
+                    )}
                   </button>
-                ))}
+                  {filter !== 'Semua' && !showFilters && (
+                    <button
+                      type="button"
+                      onClick={() => setFilter('Semua')}
+                      aria-label="Hapus filter kategori"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-[#69708A] dark:text-[#9AA1BA] hover:text-[#C62C90] transition-colors cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuthWall('membuat kiriman baru')}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-pdti-gradient text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <PenLine className="w-3.5 h-3.5" />
+                  Kirim
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => onOpenAuthWall('membuat kiriman baru')}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-pdti-gradient text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <PenLine className="w-3.5 h-3.5" />
-                Kirim
-              </button>
+
+              {showFilters && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['Semua', ...POST_CATEGORIES] as const).map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setFilter(item)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        filter === item
+                          ? 'bg-[#3E4095] dark:bg-[#673A94] text-white'
+                          : 'bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] text-[#4F556D] dark:text-[#AEB4CC] hover:border-[#673A94]/40'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Public Read-Only Timeline Feed */}
