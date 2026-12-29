@@ -29,6 +29,7 @@ import {
   Bell,
   BellOff,
   CalendarDays,
+  Download,
   ExternalLink,
   Flag,
   Home,
@@ -48,7 +49,6 @@ import {
 } from 'lucide-react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
-  ACCENT_SWATCHES,
   ADMIN_EMAIL,
   DEV_DISPLAY_NAME,
   formatClassLabel,
@@ -75,11 +75,25 @@ import {
   setShowOnlineEnabled,
 } from './lib/preferences';
 import { dispatchNotifications } from './lib/notifications';
+import { computeUserClosedGroups } from './lib/groups';
+import {
+  clearWorkspaceCache,
+  readWorkspaceCache,
+  writeWorkspaceCache,
+} from './lib/workspaceCache';
+import {
+  disablePushNotifications,
+  enablePushNotifications,
+  getPushPermission,
+  getSavedPushTokenId,
+  syncPushTokenClassGroup,
+} from './lib/pushNotifications';
 import {
   AppTab,
   CampusPage,
   ChatRoom,
   ClassReminderPreference,
+  ClosedGroupInfo,
   NotificationItem,
   PostItem,
   ReactionEmoji,
@@ -99,6 +113,9 @@ import { PagesView } from './components/PagesView';
 import { ChatView } from './components/ChatView';
 import { ProfileView } from './components/ProfileView';
 import { UserAvatar } from './components/UserAvatar';
+import { ClosedGroupsCard } from './components/ClosedGroupsCard';
+import { GroupRoomModal } from './components/GroupRoomModal';
+import { UniversalSearchModal } from './components/UniversalSearchModal';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -137,10 +154,12 @@ export default function App() {
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [viewedMember, setViewedMember] = useState<{ uid: string; fallbackName?: string; openEdit?: boolean } | null>(null);
 
-  // Timeline search, hashtag filter & focused single-post deep-link state
+  // Timeline search, Universal Search modal, closed groups & focused single-post deep-link state
   const [timelineSearch, setTimelineSearch] = useState('');
+  const [universalSearchQuery, setUniversalSearchQuery] = useState('');
+  const [showUniversalSearch, setShowUniversalSearch] = useState(false);
+  const [activeClosedGroup, setActiveClosedGroup] = useState<ClosedGroupInfo | null>(null);
   const [activeHashtag, setActiveHashtag] = useState('');
-  const [showMobileSearch, setShowMobileSearch] = useState(false);
   const [focusedPostId, setFocusedPostId] = useState<string | null>(null);
   const [focusedPostCache, setFocusedPostCache] = useState<PostItem | null>(null);
   const [loadingFocusedPost, setLoadingFocusedPost] = useState(false);
@@ -191,8 +210,12 @@ export default function App() {
 
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showInstallHelpInSettings, setShowInstallHelpInSettings] = useState(false);
   const [msgSoundOn, setMsgSoundOn] = useState<boolean>(() => getMessageSoundEnabled());
   const [showOnlineOn, setShowOnlineOn] = useState<boolean>(() => getShowOnlineEnabled());
+  const [pushActive, setPushActive] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState('');
   const [inviteToken, setInviteToken] = useState<string>(() => {
     try {
       const fromUrl = new URLSearchParams(window.location.search).get('invite')?.trim() || '';
@@ -215,6 +238,24 @@ export default function App() {
   msgSoundRef.current = msgSoundOn;
   const notifPrimedRef = useRef(false);
   const notifIdsRef = useRef<Set<string>>(new Set());
+  const checkedPostIdsRef = useRef<Set<string>>(new Set());
+  const checkedPageIdsRef = useRef<Set<string>>(new Set());
+  const deletedExpiredNotifIdsRef = useRef<Set<string>>(new Set());
+  const lastPresenceWriteRef = useRef<{ uid: string; online: boolean; at: number } | null>(null);
+  const lastPresenceFetchRef = useRef<number>(0);
+
+  // Global Ctrl/Cmd+K shortcut for zero-read Universal Search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (!profile || profile.verificationStatus !== 'verified') return;
+        e.preventDefault();
+        setShowUniversalSearch(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [profile]);
 
   // Sync dark mode class cleanly
   const toggleTheme = useCallback(() => {
@@ -316,7 +357,14 @@ export default function App() {
       }
       return data;
     } catch (error) {
+      const code = (error as { code?: string } | null)?.code || '';
+      const msg = error instanceof Error ? error.message.toLowerCase() : '';
+      if (code === 'resource-exhausted' || msg.includes('quota')) {
+        setAuthError('Batas kuota baca harian database sedang penuh. Mohon coba beberapa saat lagi.');
+        return null;
+      }
       handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
+      return null;
     }
   }, []);
 
@@ -331,8 +379,10 @@ export default function App() {
     setLoadingFocusedPost(false);
     setHighlightedCommentId('');
     setTimelineSearch('');
+    setUniversalSearchQuery('');
+    setShowUniversalSearch(false);
+    setActiveClosedGroup(null);
     setActiveHashtag('');
-    setShowMobileSearch(false);
     setShowSettings(false);
     try {
       window.scrollTo({ top: 0 });
@@ -362,9 +412,14 @@ export default function App() {
         chatListenerPrimedRef.current = false;
         notifIdsRef.current = new Set();
         notifPrimedRef.current = false;
+        checkedPostIdsRef.current = new Set();
+        checkedPageIdsRef.current = new Set();
+        deletedExpiredNotifIdsRef.current = new Set();
+        lastPresenceWriteRef.current = null;
         setAuthLoading(false);
         return;
       }
+      setAuthLoading(true);
       resetNavigationToHome();
       try {
         const prof = await fetchProfile(user);
@@ -484,86 +539,122 @@ export default function App() {
     []
   );
 
-  // Load verified workspace data ONCE on verification (quota-efficient getDocs, no idle listeners!)
-  const loadWorkspaceData = useCallback(async (prof: UserProfile, options?: { silent?: boolean }) => {
-    const isAdmin = hasAdminAccess(prof);
-    if (prof.verificationStatus !== 'verified' && !isAdmin) return;
-    if (!options?.silent) setLoadingData(true);
-    try {
-      // Load posts, pages, and users in parallel so posts never render with missing author/page photos
-      const usersQuery = isAdmin
-        ? query(collection(db, 'users'), limit(200))
-        : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150));
+  // Load verified workspace data with 10-min localStorage TTL cache for users/pages/courses
+  const loadWorkspaceData = useCallback(
+    async (prof: UserProfile, options?: { silent?: boolean; forceRefresh?: boolean }) => {
+      const isAdmin = hasAdminAccess(prof);
+      if (prof.verificationStatus !== 'verified' && !isAdmin) return;
+      const force = Boolean(options?.forceRefresh);
+      if (!options?.silent) setLoadingData(true);
+      try {
+        const cachedUsers = !force
+          ? readWorkspaceCache<UserProfile[]>('users', prof.uid, isAdmin)
+          : null;
+        const cachedPages = !force
+          ? readWorkspaceCache<CampusPage[]>('pages', prof.uid, isAdmin)
+          : null;
+        const cachedCourses = !force
+          ? readWorkspaceCache<SharedCourseSchedule[]>('courses', prof.uid, isAdmin)
+          : null;
 
-      const pagesPromise = isAdmin
-        ? getDocs(query(collection(db, 'pages'), limit(60))).then((pSnap) => {
-            const pageMap = new Map<string, CampusPage>();
-            pSnap.docs.forEach((d) =>
-              pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
-            );
-            return Array.from(pageMap.values());
-          })
-        : Promise.all([
-            getDocs(query(collection(db, 'pages'), where('status', '==', 'approved'), limit(50))),
-            getDocs(query(collection(db, 'pages'), where('creatorId', '==', prof.uid), limit(15))),
-          ]).then(([approvedSnap, mineSnap]) => {
-            const pageMap = new Map<string, CampusPage>();
-            approvedSnap.docs.forEach((d) =>
-              pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
-            );
-            mineSnap.docs.forEach((d) =>
-              pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
-            );
-            return Array.from(pageMap.values());
-          });
+        if (cachedUsers) setUsers(cachedUsers);
+        if (cachedPages) setPages(cachedPages);
+        if (cachedCourses) setSharedCourses(cachedCourses);
 
-      const [postSnap, rawPages, userSnap, bmSnap, courseSnap, repSnap] = await Promise.all([
-        fetchPostsPage(isAdmin, POST_PAGE_SIZE),
-        pagesPromise,
-        getDocs(usersQuery),
-        getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50))),
-        getDocs(query(collection(db, 'courses'), limit(100))).catch(() => null),
-        isAdmin ? getDocs(query(collection(db, 'reports'), limit(50))).catch(() => null) : Promise.resolve(null),
-      ]);
+        const usersPromise: Promise<UserProfile[]> = cachedUsers
+          ? Promise.resolve(cachedUsers)
+          : getDocs(
+              isAdmin
+                ? query(collection(db, 'users'), limit(200))
+                : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150))
+            ).then((snap) => {
+              const list = snap.docs.map((d) => d.data() as UserProfile);
+              writeWorkspaceCache('users', prof.uid, isAdmin, list);
+              return list;
+            });
 
-      const loadedPosts = postSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<PostItem, 'id'>) }))
-        .filter((p) => isAdmin || p.status === 'active')
-        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-      const loadedPages = rawPages.sort(
-        (a, b) => (b.followerCount || 0) - (a.followerCount || 0)
-      );
-      const loadedUsers = userSnap.docs.map((d) => d.data() as UserProfile);
+        const pagesPromise: Promise<CampusPage[]> = cachedPages
+          ? Promise.resolve(cachedPages)
+          : isAdmin
+          ? getDocs(query(collection(db, 'pages'), limit(60))).then((pSnap) => {
+              const list = pSnap.docs
+                .map((d) => ({ id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) }))
+                .sort((a, b) => (b.followerCount || 0) - (a.followerCount || 0));
+              writeWorkspaceCache('pages', prof.uid, isAdmin, list);
+              return list;
+            })
+          : Promise.all([
+              getDocs(query(collection(db, 'pages'), where('status', '==', 'approved'), limit(50))),
+              getDocs(query(collection(db, 'pages'), where('creatorId', '==', prof.uid), limit(15))),
+            ]).then(([approvedSnap, mineSnap]) => {
+              const pageMap = new Map<string, CampusPage>();
+              approvedSnap.docs.forEach((d) =>
+                pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+              );
+              mineSnap.docs.forEach((d) =>
+                pageMap.set(d.id, { id: d.id, ...(d.data() as Omit<CampusPage, 'id'>) })
+              );
+              const list = Array.from(pageMap.values()).sort(
+                (a, b) => (b.followerCount || 0) - (a.followerCount || 0)
+              );
+              writeWorkspaceCache('pages', prof.uid, isAdmin, list);
+              return list;
+            });
 
-      setUsers(loadedUsers);
-      setPages(loadedPages);
-      setPosts(loadedPosts);
-      setLastPostDoc(postSnap.docs[postSnap.docs.length - 1] || null);
-      setHasMorePosts(postSnap.docs.length >= POST_PAGE_SIZE);
-      setBookmarkedPostIds(new Set(bmSnap.docs.map((d) => d.id)));
-      setSharedCourses(
-        courseSnap
-          ? courseSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SharedCourseSchedule, 'id'>) }))
-          : []
-      );
-      if (isAdmin && repSnap) {
-        setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportItem, 'id'>) })));
+        const coursesPromise: Promise<SharedCourseSchedule[]> = cachedCourses
+          ? Promise.resolve(cachedCourses)
+          : getDocs(query(collection(db, 'courses'), limit(100)))
+              .then((snap) => {
+                const list = snap.docs.map((d) => ({
+                  id: d.id,
+                  ...(d.data() as Omit<SharedCourseSchedule, 'id'>),
+                }));
+                writeWorkspaceCache('courses', prof.uid, isAdmin, list);
+                return list;
+              })
+              .catch(() => []);
+
+        const [postSnap, loadedPages, loadedUsers, bmSnap, loadedCourses, repSnap] = await Promise.all([
+          fetchPostsPage(isAdmin, POST_PAGE_SIZE),
+          pagesPromise,
+          usersPromise,
+          getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50))),
+          coursesPromise,
+          isAdmin ? getDocs(query(collection(db, 'reports'), limit(50))).catch(() => null) : Promise.resolve(null),
+        ]);
+
+        const loadedPosts = postSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<PostItem, 'id'>) }))
+          .filter((p) => isAdmin || p.status === 'active')
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+        setUsers(loadedUsers);
+        setPages(loadedPages);
+        setPosts(loadedPosts);
+        setLastPostDoc(postSnap.docs[postSnap.docs.length - 1] || null);
+        setHasMorePosts(postSnap.docs.length >= POST_PAGE_SIZE);
+        setBookmarkedPostIds(new Set(bmSnap.docs.map((d) => d.id)));
+        setSharedCourses(loadedCourses);
+        if (isAdmin && repSnap) {
+          setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportItem, 'id'>) })));
+        }
+        const now = Date.now();
+        lastTabRefreshRef.current = {
+          beranda: now,
+          page: now,
+          akademik: now,
+          pesan: now,
+          profil: now,
+          admin: now,
+        };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, 'workspace_initial_load');
+      } finally {
+        if (!options?.silent) setLoadingData(false);
       }
-      const now = Date.now();
-      lastTabRefreshRef.current = {
-        beranda: now,
-        page: now,
-        akademik: now,
-        pesan: now,
-        profil: now,
-        admin: now,
-      };
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'workspace_initial_load');
-    } finally {
-      if (!options?.silent) setLoadingData(false);
-    }
-  }, [fetchPostsPage]);
+    },
+    [fetchPostsPage]
+  );
 
   useEffect(() => {
     if (profile && (profile.verificationStatus === 'verified' || hasAdminAccess(profile))) {
@@ -571,15 +662,16 @@ export default function App() {
     }
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, loadWorkspaceData]);
 
-  // Silently refresh fresh data whenever the user switches tabs (short per-tab cooldown preserves Firestore quota)
+  // Silently refresh fresh data on tab switches with strict quota-saving cooldowns
   const refreshTabData = useCallback(async (tab: AppTab, prof: UserProfile) => {
     const isAdmin = hasAdminAccess(prof);
     if (prof.verificationStatus !== 'verified' && !isAdmin) return;
-    if (tab === 'notifikasi') return; // notifications are already real-time onSnapshot
+    if (tab === 'notifikasi' || tab === 'pesan' || tab === 'profil') return;
 
+    const cooldownMs = tab === 'beranda' || tab === 'akademik' ? 60_000 : 180_000;
     const now = Date.now();
     const last = lastTabRefreshRef.current[tab] || 0;
-    if (tabRefreshBusyRef.current[tab] || now - last < 4000) return;
+    if (tabRefreshBusyRef.current[tab] || now - last < cooldownMs) return;
 
     tabRefreshBusyRef.current[tab] = true;
     lastTabRefreshRef.current[tab] = now;
@@ -629,31 +721,25 @@ export default function App() {
       };
 
       if (tab === 'beranda') {
-        const [, bmSnap] = await Promise.all([
-          fetchPosts(),
-          getDocs(query(collection(db, 'users', prof.uid, 'bookmarks'), limit(50))).catch(() => null),
-        ]);
-        if (bmSnap) {
-          setBookmarkedPostIds(new Set(bmSnap.docs.map((d) => d.id)));
-        }
+        await fetchPosts();
       } else if (tab === 'page') {
-        await Promise.all([fetchPages(), fetchPosts()]);
+        await fetchPages();
       } else if (tab === 'akademik') {
         const courseSnap = await getDocs(query(collection(db, 'courses'), limit(100))).catch(() => null);
         if (courseSnap) {
-          setSharedCourses(
-            courseSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SharedCourseSchedule, 'id'>) }))
-          );
+          const list = courseSnap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<SharedCourseSchedule, 'id'>),
+          }));
+          setSharedCourses(list);
+          writeWorkspaceCache('courses', prof.uid, isAdmin, list);
         }
-      } else if (tab === 'pesan') {
-        // chats list is already live via onSnapshot; refresh peers so new members/avatars stay current
-        await fetchUsers();
-      } else if (tab === 'profil' || tab === 'admin') {
-        const repPromise = isAdmin
-          ? getDocs(query(collection(db, 'reports'), limit(50))).catch(() => null)
-          : Promise.resolve(null);
-        const [, , , repSnap] = await Promise.all([fetchUsers(), fetchPages(), fetchPosts(), repPromise]);
-        if (isAdmin && repSnap) {
+      } else if (tab === 'admin' && isAdmin) {
+        const [, repSnap] = await Promise.all([
+          fetchUsers(),
+          getDocs(query(collection(db, 'reports'), limit(50))).catch(() => null),
+        ]);
+        if (repSnap) {
           setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportItem, 'id'>) })));
         }
       }
@@ -679,8 +765,38 @@ export default function App() {
     }
   }, [activeTab, profile, refreshTabData]);
 
-  // Compact online presence heartbeat (separate 100-byte docs to preserve Firestore write quota)
-  const writeOwnPresence = useCallback(async (uid: string, online: boolean) => {
+  // Compact online presence fetch (one-time getDocs instead of O(N^2) onSnapshot fan-out!)
+  const fetchPresenceSnapshot = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastPresenceFetchRef.current < 180_000) return;
+    lastPresenceFetchRef.current = now;
+    try {
+      const snap = await getDocs(query(collection(db, 'presence'), limit(150)));
+      const next: Record<string, UserPresence> = {};
+      snap.docs.forEach((d) => {
+        next[d.id] = d.data({ serverTimestamps: 'estimate' }) as UserPresence;
+      });
+      setPresenceMap((prev) => ({ ...prev, ...next }));
+    } catch (err) {
+      console.warn('[Baruga USY] Gagal membaca status aktif:', err);
+    }
+  }, []);
+
+  const writeOwnPresence = useCallback(async (uid: string, online: boolean, force = false) => {
+    const now = Date.now();
+    const prev = lastPresenceWriteRef.current;
+    if (!force && prev && prev.uid === uid && prev.online === online && now - prev.at < 60_000) {
+      return;
+    }
+    lastPresenceWriteRef.current = { uid, online, at: now };
+    setPresenceMap((cur) => ({
+      ...cur,
+      [uid]: {
+        uid,
+        isOnline: online,
+        lastSeenAt: { toMillis: () => now } as UserPresence['lastSeenAt'],
+      },
+    }));
     try {
       await setDoc(doc(db, 'presence', uid), {
         uid,
@@ -696,52 +812,48 @@ export default function App() {
     if (!profile || (profile.verificationStatus !== 'verified' && !hasAdminAccess(profile))) return;
     const uid = profile.uid;
 
-    const pushCurrent = () => {
+    const pushCurrent = (force = false) => {
       const visible = document.visibilityState === 'visible';
-      writeOwnPresence(uid, showOnlineOn && visible);
+      writeOwnPresence(uid, showOnlineOn && visible, force);
     };
 
-    pushCurrent();
-    const interval = window.setInterval(pushCurrent, 2 * 60 * 1000);
-    const onVisibility = () => pushCurrent();
+    pushCurrent(true);
+    void fetchPresenceSnapshot(true);
+
+    const interval = window.setInterval(() => pushCurrent(true), 4 * 60 * 1000);
+    const onVisibility = () => {
+      pushCurrent(false);
+      if (document.visibilityState === 'visible') {
+        void fetchPresenceSnapshot(false);
+      }
+    };
+    const onEvent = () => pushCurrent(false);
     const onPageHide = () => {
-      writeOwnPresence(uid, false);
+      writeOwnPresence(uid, false, true);
     };
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('focus', pushCurrent);
-    window.addEventListener('online', pushCurrent);
-    window.addEventListener('pageshow', pushCurrent);
+    window.addEventListener('focus', onEvent);
+    window.addEventListener('online', onEvent);
+    window.addEventListener('pageshow', onEvent);
     window.addEventListener('pagehide', onPageHide);
 
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('focus', pushCurrent);
-      window.removeEventListener('online', pushCurrent);
-      window.removeEventListener('pageshow', pushCurrent);
+      window.removeEventListener('focus', onEvent);
+      window.removeEventListener('online', onEvent);
+      window.removeEventListener('pageshow', onEvent);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, showOnlineOn, writeOwnPresence]);
+  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, showOnlineOn, writeOwnPresence, fetchPresenceSnapshot]);
 
-  // Subscribe to compact presence snapshots while verified (raised limit for larger mobile campus)
+  // Refresh presence snapshot opportunistically when opening Pesan tab (throttled to 60s)
   useEffect(() => {
-    if (!profile || (profile.verificationStatus !== 'verified' && !hasAdminAccess(profile))) return;
-    const q = query(collection(db, 'presence'), limit(250));
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        const next: Record<string, UserPresence> = {};
-        snap.docs.forEach((d) => {
-          next[d.id] = d.data({ serverTimestamps: 'estimate' }) as UserPresence;
-        });
-        setPresenceMap(next);
-      },
-      (err) => {
-        console.warn('[Baruga USY] Gagal membaca status aktif:', err);
-      }
-    );
-    return unsubscribe;
-  }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin]);
+    if (activeTab !== 'pesan' || !profile) return;
+    if (Date.now() - lastPresenceFetchRef.current > 60_000) {
+      void fetchPresenceSnapshot(true);
+    }
+  }, [activeTab, profile, fetchPresenceSnapshot]);
 
   // Subscribe to personal notifications in real time
   useEffect(() => {
@@ -765,9 +877,11 @@ export default function App() {
           .filter((item) => !isNotificationExpired(item, nowMs))
           .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 
-        if (expiredItems.length > 0) {
+        const toDelete = expiredItems.filter((item) => !deletedExpiredNotifIdsRef.current.has(item.id));
+        if (toDelete.length > 0) {
           const batch = writeBatch(db);
-          expiredItems.slice(0, 100).forEach((item) => {
+          toDelete.slice(0, 100).forEach((item) => {
+            deletedExpiredNotifIdsRef.current.add(item.id);
             batch.delete(doc(db, 'notifications', item.id));
           });
           batch.commit().catch(() => {
@@ -888,16 +1002,30 @@ export default function App() {
     }
   }, [activeTab, activeChatId, chats, chatSeenMap, markChatSeen]);
 
-  // Check liked & emoji-reacted state lazily for visible posts (capped once per batch to preserve quota)
+  // Check liked & emoji-reacted state ONCE per post ID, SKIPPING posts with zero likes/reactions!
   useEffect(() => {
     if (!profile || profile.verificationStatus !== 'verified') return;
     if (posts.length === 0) return;
+    const unchecked = posts.filter((p) => !checkedPostIdsRef.current.has(p.id)).slice(0, 20);
+    if (unchecked.length === 0) return;
+    unchecked.forEach((p) => checkedPostIdsRef.current.add(p.id));
+
+    const postsWithReactions = unchecked.filter((p) =>
+      Object.values(p.reactionCounts || {}).some((n) => (n || 0) > 0)
+    );
+    const postsWithLegacyLikesOnly = unchecked.filter(
+      (p) =>
+        (p.likeCount || 0) > 0 &&
+        !Object.values(p.reactionCounts || {}).some((n) => (n || 0) > 0)
+    );
+
+    if (postsWithReactions.length === 0 && postsWithLegacyLikesOnly.length === 0) return;
+
     let active = true;
     const syncLikesAndReactions = async () => {
-      const slice = posts.slice(0, 20);
       const [likeRes, reactRes] = await Promise.all([
         Promise.all(
-          slice.map(async (p) => {
+          postsWithLegacyLikesOnly.map(async (p) => {
             try {
               const snap = await getDoc(doc(db, 'posts', p.id, 'likes', profile.uid));
               return snap.exists() ? p.id : null;
@@ -907,7 +1035,7 @@ export default function App() {
           })
         ),
         Promise.all(
-          slice.map(async (p) => {
+          postsWithReactions.map(async (p) => {
             try {
               const snap = await getDoc(doc(db, 'posts', p.id, 'reactions', profile.uid));
               if (!snap.exists()) return null;
@@ -920,27 +1048,31 @@ export default function App() {
         ),
       ]);
       if (active) {
-        setLikedPostIds((prev) => {
-          const next = new Set(prev);
-          likeRes.forEach((id) => {
-            if (id) next.add(id);
+        if (likeRes.some(Boolean)) {
+          setLikedPostIds((prev) => {
+            const next = new Set(prev);
+            likeRes.forEach((id) => {
+              if (id) next.add(id);
+            });
+            return next;
           });
-          return next;
-        });
-        setUserReactions((prev) => {
-          const next = { ...prev };
-          reactRes.forEach((entry) => {
-            if (entry) next[entry[0]] = entry[1];
+        }
+        if (reactRes.some(Boolean)) {
+          setUserReactions((prev) => {
+            const next = { ...prev };
+            reactRes.forEach((entry) => {
+              if (entry) next[entry[0]] = entry[1];
+            });
+            return next;
           });
-          return next;
-        });
+        }
       }
     };
     syncLikesAndReactions();
     return () => {
       active = false;
     };
-  }, [profile?.uid, profile?.verificationStatus, posts.length]);
+  }, [profile?.uid, profile?.verificationStatus, posts]);
 
   // Upcoming class reminder checker (every 60s, supports 24h / 6h / 1h / 30m / custom day-before time)
   useEffect(() => {
@@ -1077,14 +1209,19 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.studyProgram, profile?.batchYear, profile?.classGroup, sharedCourses, reminderPref]);
 
-  // Check followed state lazily for approved pages
+  // Check followed state ONCE per approved page ID, SKIPPING pages with 0 followers!
   useEffect(() => {
     if (!profile || profile.verificationStatus !== 'verified') return;
-    const approved = pages.filter((p) => p.status === 'approved').slice(0, 20);
+    const approved = pages
+      .filter((p) => p.status === 'approved' && !checkedPageIdsRef.current.has(p.id))
+      .slice(0, 20);
     if (approved.length === 0) return;
+    approved.forEach((pg) => checkedPageIdsRef.current.add(pg.id));
+    const withFollowers = approved.filter((pg) => (pg.followerCount || 0) > 0);
+    if (withFollowers.length === 0) return;
     let active = true;
     const syncFollows = async () => {
-      const checks = approved.map(async (pg) => {
+      const checks = withFollowers.map(async (pg) => {
         try {
           const snap = await getDoc(doc(db, 'pages', pg.id, 'followers', profile.uid));
           return snap.exists() ? pg.id : null;
@@ -1093,15 +1230,21 @@ export default function App() {
         }
       });
       const res = await Promise.all(checks);
-      if (active) {
-        setFollowedPageIds(new Set(res.filter((id): id is string => Boolean(id))));
+      if (active && res.some(Boolean)) {
+        setFollowedPageIds((prev) => {
+          const next = new Set(prev);
+          res.forEach((id) => {
+            if (id) next.add(id);
+          });
+          return next;
+        });
       }
     };
     syncFollows();
     return () => {
       active = false;
     };
-  }, [profile?.uid, profile?.verificationStatus, pages.length]);
+  }, [profile?.uid, profile?.verificationStatus, pages]);
 
   const handleLoadMorePosts = async () => {
     if (!profile || !lastPostDoc) return;
@@ -1140,7 +1283,8 @@ export default function App() {
 
   const handleSignOut = async () => {
     if (profile) {
-      await writeOwnPresence(profile.uid, false);
+      await writeOwnPresence(profile.uid, false, true);
+      clearWorkspaceCache(profile.uid);
     }
     resetNavigationToHome();
     await signOut(auth);
@@ -1161,6 +1305,35 @@ export default function App() {
     setShowOnlineEnabled(next);
     if (profile) {
       writeOwnPresence(profile.uid, next);
+    }
+  };
+
+  useEffect(() => {
+    if (!profile) {
+      setPushActive(false);
+      return;
+    }
+    setPushActive(Boolean(getSavedPushTokenId(profile.uid) && getPushPermission() === 'granted'));
+  }, [profile]);
+
+  const handleTogglePushNotifications = async () => {
+    if (!profile || pushBusy) return;
+    setPushBusy(true);
+    setPushFeedback('');
+    try {
+      const res = pushActive
+        ? await disablePushNotifications(profile.uid)
+        : await enablePushNotifications(profile);
+      if (pushActive) {
+        setPushActive(false);
+      } else {
+        setPushActive(res.ok);
+      }
+      setPushFeedback(res.message);
+    } catch (err) {
+      setPushFeedback(err instanceof Error ? err.message : 'Gagal mengatur notifikasi perangkat.');
+    } finally {
+      setPushBusy(false);
     }
   };
 
@@ -1334,6 +1507,26 @@ export default function App() {
     [posts]
   );
 
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'BARUGA_OPEN_TAB') return;
+      const tab = event.data?.tab;
+      if (tab === 'pesan') {
+        setViewedMember(null);
+        if (event.data?.chatId) setActiveChatId(String(event.data.chatId));
+        setActiveTab('pesan');
+      } else if (tab === 'beranda' && event.data?.postId) {
+        void openFocusedPost(String(event.data.postId), String(event.data.commentId || ''));
+      } else {
+        setViewedMember(null);
+        setActiveTab('akademik');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [openFocusedPost]);
+
   const handleOpenNotifTarget = (notif: NotificationItem) => {
     if (!notif.read) handleMarkNotifRead(notif);
     if (notif.targetType === 'post' && notif.targetId) {
@@ -1492,10 +1685,12 @@ export default function App() {
     );
   }, [profile, users, pages, reports]);
 
-  const topApprovedPages = useMemo(
-    () => pages.filter((p) => p.status === 'approved').slice(0, 5),
-    [pages]
-  );
+  const closedGroups = useMemo(() => {
+    if (!profile || profile.verificationStatus !== 'verified') {
+      return { kelasGroups: [] as ClosedGroupInfo[], mkGroups: [] as ClosedGroupInfo[] };
+    }
+    return computeUserClosedGroups(profile, users, sharedCourses);
+  }, [profile, users, sharedCourses]);
 
   const unreadNotifCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -1537,7 +1732,10 @@ export default function App() {
     if (!profile || profile.verificationStatus !== 'verified' || isRefreshing) return;
     setIsRefreshing(true);
     try {
-      await loadWorkspaceData(profile, { silent: true });
+      await Promise.all([
+        loadWorkspaceData(profile, { silent: true, forceRefresh: true }),
+        fetchPresenceSnapshot(true),
+      ]);
       setRefreshToast(true);
       if (refreshToastTimerRef.current) window.clearTimeout(refreshToastTimerRef.current);
       refreshToastTimerRef.current = window.setTimeout(() => setRefreshToast(false), 1600);
@@ -1546,7 +1744,7 @@ export default function App() {
       setPullDistance(0);
       pullDistanceRef.current = 0;
     }
-  }, [profile, isRefreshing, loadWorkspaceData]);
+  }, [profile, isRefreshing, loadWorkspaceData, fetchPresenceSnapshot]);
 
   useEffect(() => {
     return () => {
@@ -1619,8 +1817,25 @@ export default function App() {
 
   // Public read-only timeline preview + interaction auth wall for signed-out / unverified visitors
   if (authLoading || !authUser || !profile || profile.verificationStatus !== 'verified') {
+    const isAdminEmailPending = Boolean(
+      authUser && !profile && authUser.email === ADMIN_EMAIL && !authError
+    );
+    if (authLoading || isAdminEmailPending) {
+      return (
+        <ErrorBoundary>
+          <div className="min-h-screen flex items-center justify-center bg-[#F6F7FA] dark:bg-[#0C0E17]">
+            <div className="flex flex-col items-center gap-4">
+              <img src={LOGO_BARUGA} alt="Baruga USY" className="w-12 h-12 object-contain rounded-xl" />
+              <div className="text-sm font-medium text-[#585E75] dark:text-[#A4AAC2]">
+                Menyiapkan Baruga USY...
+              </div>
+            </div>
+          </div>
+        </ErrorBoundary>
+      );
+    }
     const hasPendingInvite = Boolean(inviteToken);
-    const showGate = authLoading || authWallReason !== null || hasPendingInvite || (authUser && !profile);
+    const showGate = authWallReason !== null || hasPendingInvite || (authUser && !profile);
     if (!showGate) {
       return (
         <ErrorBoundary>
@@ -1730,39 +1945,21 @@ export default function App() {
             </div>
 
             <div className="space-y-2.5">
-              <div className="relative">
-                <Search className="w-4 h-4 text-[#69708A] dark:text-[#8F96B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={timelineSearch}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setTimelineSearch(next);
-                    if (activeTab !== 'beranda') {
-                      setActiveTab('beranda');
-                      setViewedMember(null);
-                      setSelectedPageId(null);
-                    }
-                    if (focusedPostId) {
-                      setFocusedPostId(null);
-                      setFocusedPostCache(null);
-                      setHighlightedCommentId('');
-                    }
-                  }}
-                  placeholder="Cari kiriman, #tagar..."
-                  className="w-full pl-9 pr-8 py-2 text-xs rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/30"
-                />
-                {timelineSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setTimelineSearch('')}
-                    aria-label="Hapus pencarian"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#69708A] hover:text-[#111322] dark:hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowUniversalSearch(true)}
+                className="w-full flex items-center justify-between gap-2 pl-3 pr-2.5 py-2 text-xs rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] text-[#69708A] dark:text-[#8F96B2] hover:border-[#673A94]/40 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Search className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {timelineSearch || 'Cari semua...'}
+                  </span>
+                </span>
+                <kbd className="hidden xl:inline-flex px-1.5 py-0.5 rounded bg-white dark:bg-[#171B29] border border-[#DCE0EC] dark:border-[#2C3247] text-[10px] font-mono text-[#69708A] dark:text-[#8F96B2] shrink-0">
+                  Ctrl K
+                </kbd>
+              </button>
 
               <nav className="space-y-1">
                 {sidebarNavItems.map((item) => {
@@ -1945,11 +2142,11 @@ export default function App() {
             <div className="flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowMobileSearch((v) => !v)}
-                aria-label="Cari kiriman"
-                title="Cari kiriman"
+                onClick={() => setShowUniversalSearch(true)}
+                aria-label="Cari semua"
+                title="Cari kiriman, orang, laman, MK, atau #tagar"
                 className={`p-2.5 rounded-xl cursor-pointer ${
-                  showMobileSearch || timelineSearch
+                  showUniversalSearch || timelineSearch
                     ? 'bg-[#673A94]/12 text-[#673A94] dark:text-[#D5B8FF]'
                     : 'text-[#4F556D] dark:text-[#AEB4CC] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233]'
                 }`}
@@ -2015,44 +2212,6 @@ export default function App() {
             </div>
           </div>
 
-          {showMobileSearch && (
-            <div className="px-3.5 pb-2.5">
-              <div className="relative">
-                <Search className="w-4 h-4 text-[#69708A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  autoFocus
-                  value={timelineSearch}
-                  onChange={(e) => {
-                    setTimelineSearch(e.target.value);
-                    if (activeTab !== 'beranda') {
-                      setActiveTab('beranda');
-                      setViewedMember(null);
-                      setSelectedPageId(null);
-                    }
-                    if (focusedPostId) {
-                      setFocusedPostId(null);
-                      setFocusedPostCache(null);
-                      setHighlightedCommentId('');
-                    }
-                  }}
-                  placeholder="Cari kiriman, #tagar, prodi, atau penulis..."
-                  className="w-full pl-9 pr-9 py-2 text-xs rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#DCE0EC] dark:border-[#2C3247] focus:outline-none focus:ring-2 focus:ring-[#673A94]/30"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTimelineSearch('');
-                    setShowMobileSearch(false);
-                  }}
-                  aria-label="Tutup pencarian"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#69708A] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
         </header>
 
         {/* Upcoming class reminder toast banner */}
@@ -2088,17 +2247,27 @@ export default function App() {
         )}
 
         {/* Main Viewport */}
-        <main className="flex-1 lg:pl-64 pb-24 lg:pb-10">
+        <main
+          className={`flex-1 lg:pl-64 ${
+            activeTab === 'pesan'
+              ? 'pb-20 lg:pb-0 lg:h-dvh lg:overflow-hidden'
+              : 'pb-24 lg:pb-10'
+          }`}
+        >
           <div
-            className={`mx-auto px-4 sm:px-6 py-5 lg:py-7 ${
-              activeTab === 'akademik' || activeTab === 'pesan'
-                ? 'max-w-5xl'
-                : 'max-w-5xl grid grid-cols-1 xl:grid-cols-12 gap-6 items-start'
+            className={`mx-auto px-4 sm:px-6 ${
+              activeTab === 'pesan'
+                ? 'max-w-5xl py-4 lg:py-5 lg:h-full lg:flex lg:flex-col'
+                : activeTab === 'akademik'
+                ? 'max-w-5xl py-5 lg:py-7'
+                : 'max-w-5xl py-5 lg:py-7 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start'
             }`}
           >
             <div
               className={
-                activeTab === 'akademik' || activeTab === 'pesan'
+                activeTab === 'pesan'
+                  ? 'w-full lg:flex-1 lg:min-h-0'
+                  : activeTab === 'akademik'
                   ? 'w-full'
                   : 'xl:col-span-8 w-full min-w-0'
               }
@@ -2137,11 +2306,24 @@ export default function App() {
               )}
 
               {activeTab === 'beranda' && (
-                <TimelineView
-                  currentUser={profile}
-                  allUsers={users}
-                  presenceMap={presenceMap}
-                  posts={posts}
+                <div className="space-y-4">
+                  {/* Mobile / Tablet compact Kelas & MK closed groups bar */}
+                  {!focusedPost && (closedGroups.kelasGroups.length > 0 || closedGroups.mkGroups.length > 0) && (
+                    <div className="xl:hidden">
+                      <ClosedGroupsCard
+                        kelasGroups={closedGroups.kelasGroups}
+                        mkGroups={closedGroups.mkGroups}
+                        isAdmin={hasAdminAccess(profile)}
+                        compact
+                        onOpenGroup={(grp) => setActiveClosedGroup(grp)}
+                      />
+                    </div>
+                  )}
+                  <TimelineView
+                    currentUser={profile}
+                    allUsers={users}
+                    presenceMap={presenceMap}
+                    posts={posts}
                   loading={loadingData}
                   hasMore={hasMorePosts}
                   searchTerm={timelineSearch}
@@ -2202,6 +2384,7 @@ export default function App() {
                   onStartDm={handleStartDmFromAnywhere}
                   onOpenProfile={handleOpenProfile}
                 />
+                </div>
               )}
 
               {activeTab === 'notifikasi' && (
@@ -2225,9 +2408,22 @@ export default function App() {
                   allUsers={users}
                   reminderPref={reminderPref}
                   onUpdateReminder={handleUpdateReminder}
-                  onCourseCreated={(course) => setSharedCourses((prev) => [course, ...prev])}
+                  onCourseCreated={(course) =>
+                    setSharedCourses((prev) => {
+                      const exists = prev.some((c) => c.id === course.id);
+                      const next = exists
+                        ? prev.map((c) => (c.id === course.id ? course : c))
+                        : [course, ...prev];
+                      writeWorkspaceCache('courses', profile.uid, hasAdminAccess(profile), next);
+                      return next;
+                    })
+                  }
                   onCourseDeleted={(courseId) =>
-                    setSharedCourses((prev) => prev.filter((c) => c.id !== courseId))
+                    setSharedCourses((prev) => {
+                      const next = prev.filter((c) => c.id !== courseId);
+                      writeWorkspaceCache('courses', profile.uid, hasAdminAccess(profile), next);
+                      return next;
+                    })
                   }
                   onUpdateStudentClassGroup={async (nextClass) => {
                     await setDoc(
@@ -2235,10 +2431,15 @@ export default function App() {
                       { classGroup: nextClass, updatedAt: serverTimestamp() },
                       { merge: true }
                     );
+                    void syncPushTokenClassGroup(profile.uid, nextClass);
                     setProfile((prev) => (prev ? { ...prev, classGroup: nextClass } : prev));
-                    setUsers((prev) =>
-                      prev.map((u) => (u.uid === profile.uid ? { ...u, classGroup: nextClass } : u))
-                    );
+                    setUsers((prev) => {
+                      const next = prev.map((u) =>
+                        u.uid === profile.uid ? { ...u, classGroup: nextClass } : u
+                      );
+                      writeWorkspaceCache('users', profile.uid, hasAdminAccess(profile), next);
+                      return next;
+                    });
                   }}
                 />
               )}
@@ -2388,6 +2589,19 @@ export default function App() {
                     setFocusedPostCache(null);
                     setActiveTab('beranda');
                   }}
+                  onCreatePost={() => {
+                    setViewedMember(null);
+                    setFocusedPostId(null);
+                    setFocusedPostCache(null);
+                    setActiveHashtag('');
+                    setTimelineSearch('');
+                    setActiveTab('beranda');
+                    try {
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    } catch {
+                      // ignore scroll error
+                    }
+                  }}
                   heroBannerUrl={heroBannerUrl || undefined}
                   heroBannerReady={heroBannerReady}
                   onUpdateHeroBanner={handleUpdateHeroBanner}
@@ -2423,9 +2637,13 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[#EFF1F6] dark:border-[#212638] text-sm">
                     <div>
                       <div className="font-mono font-bold text-lg tabular-nums">
-                        {users.filter((u) => u.verificationStatus === 'verified').length}
+                        {
+                          users.filter(
+                            (u) => u.verificationStatus === 'verified' && isUserOnline(presenceMap[u.uid])
+                          ).length
+                        }
                       </div>
-                      <div className="text-xs text-[#69708A] dark:text-[#8F96B2]">Civitas Aktif</div>
+                      <div className="text-xs text-[#69708A] dark:text-[#8F96B2]">Civitas Online</div>
                     </div>
                     <div>
                       <div className="font-mono font-bold text-lg tabular-nums">
@@ -2436,58 +2654,12 @@ export default function App() {
                   </div>
                 </div>
 
-                {topApprovedPages.length > 0 && (
-                  <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-[#454B63] dark:text-[#C7CCE0]">
-                        Laman Kampus Populer
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedPageId(null);
-                          setActiveTab('page');
-                        }}
-                        className="text-xs font-semibold text-[#3E4095] dark:text-[#A8ADF7] hover:opacity-80 transition-opacity cursor-pointer"
-                      >
-                        Lihat semua
-                      </button>
-                    </div>
-                    <div className="space-y-2.5">
-                      {topApprovedPages.map((pg) => {
-                        const sw = ACCENT_SWATCHES[pg.accent] || ACCENT_SWATCHES.indigo;
-                        return (
-                          <button
-                            key={pg.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedPageId(pg.id);
-                              setActiveTab('page');
-                            }}
-                            className="w-full flex items-center gap-2.5 text-left hover:opacity-85 transition-opacity cursor-pointer"
-                          >
-                            <div
-                              className={`w-8 h-8 rounded-lg ${sw.bg} text-white text-[11px] font-bold flex items-center justify-center shrink-0`}
-                            >
-                              {pg.name.slice(0, 2).toUpperCase()}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1">
-                                <span className="text-xs font-bold truncate">{pg.name}</span>
-                                {pg.isOfficial && (
-                                  <BadgeCheck className="w-3.5 h-3.5 text-[#3E4095] dark:text-[#9EA3F5] shrink-0" />
-                                )}
-                              </div>
-                              <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2] tabular-nums">
-                                {pg.followerCount} pengikut
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                <ClosedGroupsCard
+                  kelasGroups={closedGroups.kelasGroups}
+                  mkGroups={closedGroups.mkGroups}
+                  isAdmin={hasAdminAccess(profile)}
+                  onOpenGroup={(grp) => setActiveClosedGroup(grp)}
+                />
 
                 {hasAdminAccess(profile) && adminPendingCount > 0 && (
                   <button
@@ -2611,6 +2783,59 @@ export default function App() {
                   </span>
                 </button>
 
+                <div className="rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      installPrompt ? void handleInstallPwa() : setShowInstallHelpInSettings((v) => !v)
+                    }
+                    className="w-full flex items-center justify-between gap-3 p-3 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Download className="w-4 h-4 text-[#3E4095] dark:text-[#A8ADF7] shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold">Pasang Aplikasi</div>
+                        <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                          Tambahkan Baruga USY ke layar utama perangkat
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-semibold text-[#3E4095] dark:text-[#A8ADF7]">
+                      Pasang
+                    </span>
+                  </button>
+                  {showInstallHelpInSettings && !installPrompt && (
+                    <div className="px-3 pb-3 pt-1 text-[11px] text-[#585E75] dark:text-[#AEB4CC] leading-relaxed border-t border-[#E4E7F0] dark:border-[#262B3D]">
+                      Buka menu browser (ikon titik tiga di Android/Chrome atau tombol Bagikan di iPhone/Safari), lalu pilih <strong>Tambahkan ke Layar Utama</strong> / <strong>Instal Aplikasi</strong>.
+                    </div>
+                  )}
+                </div>
+
+                {hasAdminAccess(profile) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSettings(false);
+                      setViewedMember(null);
+                      setActiveTab('admin');
+                    }}
+                    className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-pdti-gradient text-white text-left cursor-pointer hover:opacity-95 transition-opacity"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold">Admin Panel</div>
+                        <div className="text-[11px] text-white/85">
+                          {adminPendingCount > 0
+                            ? `${adminPendingCount} item menunggu tinjauan`
+                            : 'Kelola verifikasi, Laman & undangan'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-bold">Buka</span>
+                  </button>
+                )}
+
                 <div className="p-3 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
                   <button
                     type="button"
@@ -2650,6 +2875,47 @@ export default function App() {
                     <Volume2 className="w-3.5 h-3.5" />
                     Tes bunyi notifikasi
                   </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {pushActive ? (
+                        <Bell className="w-4 h-4 text-[#1D7A58] dark:text-[#7CD7B3] shrink-0" />
+                      ) : (
+                        <BellOff className="w-4 h-4 text-[#69708A] shrink-0" />
+                      )}
+                      <div>
+                        <div className="text-xs font-bold">Notifikasi Push</div>
+                        <div className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                          {pushActive
+                            ? 'Aktif (jadwal, pesan & komentar)'
+                            : 'Info jadwal, pesan & komentar saat aplikasi ditutup'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={() => void handleTogglePushNotifications()}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer ${
+                        pushActive
+                          ? 'border border-[#DCE0EC] dark:border-[#2C3247] text-[#4F556D] dark:text-[#AEB4CC] hover:text-[#C62C90]'
+                          : 'bg-pdti-gradient text-white'
+                      }`}
+                    >
+                      {pushBusy
+                        ? '...'
+                        : pushActive
+                        ? 'Nonaktifkan'
+                        : 'Aktifkan notifikasi'}
+                    </button>
+                  </div>
+                  {pushFeedback && (
+                    <p className="text-[11px] leading-snug text-[#4F556D] dark:text-[#AEB4CC] border-t border-[#E4E7F0] dark:border-[#262B3D] pt-2">
+                      {pushFeedback}
+                    </p>
+                  )}
                 </div>
 
                 <button
@@ -2784,6 +3050,63 @@ export default function App() {
             </div>
           </div>
         )}
+
+        <UniversalSearchModal
+          open={showUniversalSearch}
+          query={universalSearchQuery}
+          onQueryChange={setUniversalSearchQuery}
+          onClose={() => setShowUniversalSearch(false)}
+          posts={posts}
+          users={users}
+          pages={pages}
+          courses={sharedCourses}
+          presenceMap={presenceMap}
+          accessibleMkGroups={closedGroups.mkGroups}
+          onOpenPost={(post) => {
+            void openFocusedPost(post.id, '', post);
+          }}
+          onFilterTimeline={(q) => {
+            setTimelineSearch(q);
+            setActiveHashtag('');
+            setFocusedPostId(null);
+            setFocusedPostCache(null);
+            setHighlightedCommentId('');
+            setViewedMember(null);
+            setSelectedPageId(null);
+            setActiveTab('beranda');
+          }}
+          onOpenProfile={(uid, name) => handleOpenProfile(uid, name)}
+          onOpenPage={(pageId) => {
+            setViewedMember(null);
+            setSelectedPageId(pageId);
+            setActiveTab('page');
+          }}
+          onOpenHashtag={(tag) => {
+            setActiveHashtag(tag);
+            setTimelineSearch('');
+            setFocusedPostId(null);
+            setFocusedPostCache(null);
+            setHighlightedCommentId('');
+            setViewedMember(null);
+            setSelectedPageId(null);
+            setActiveTab('beranda');
+          }}
+          onOpenCourseGroup={(grp) => setActiveClosedGroup(grp)}
+          onOpenAcademic={() => {
+            setViewedMember(null);
+            setSelectedPageId(null);
+            setActiveTab('akademik');
+          }}
+        />
+
+        <GroupRoomModal
+          group={activeClosedGroup}
+          currentUser={profile}
+          allUsers={users}
+          presenceMap={presenceMap}
+          onClose={() => setActiveClosedGroup(null)}
+          onOpenProfile={(uid, name) => handleOpenProfile(uid, name)}
+        />
       </div>
     </ErrorBoundary>
   );

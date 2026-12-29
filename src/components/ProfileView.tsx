@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -28,6 +29,7 @@ import {
   LogOut,
   MessageSquare,
   Moon,
+  PenSquare,
   RotateCcw,
   ShieldCheck,
   Sun,
@@ -101,6 +103,7 @@ interface ProfileViewProps {
   onOpenProfile: (uid: string, fallbackName?: string, openEdit?: boolean) => void;
   onOpenPost?: (post: PostItem) => void;
   onHashtagClick?: (tag: string) => void;
+  onCreatePost?: () => void;
   adminOnly?: boolean;
   heroBannerUrl?: string;
   heroBannerReady?: boolean;
@@ -145,6 +148,7 @@ export function ProfileView({
   onOpenProfile,
   onOpenPost,
   onHashtagClick,
+  onCreatePost,
   adminOnly = false,
   heroBannerUrl,
   heroBannerReady = true,
@@ -466,9 +470,14 @@ export function ProfileView({
   const [inviteBanner, setInviteBanner] = useState<{ presetId: string; name: string; url: string; token: string } | null>(null);
   const [inviteCopiedToken, setInviteCopiedToken] = useState<string | null>(null);
   const [inviteMsg, setInviteMsg] = useState('');
+  const [pendingEmails, setPendingEmails] = useState<Record<string, string>>({});
+  const invitesLoadedRef = useRef(false);
+  const checkedPendingEmailIdsRef = useRef<Set<string>>(new Set());
 
   React.useEffect(() => {
-    if (!isAdmin || !isSelf) return;
+    if (!isAdmin || section !== 'admin') return;
+    if (invitesLoadedRef.current) return;
+    invitesLoadedRef.current = true;
     let active = true;
     const loadInvites = async () => {
       try {
@@ -476,14 +485,54 @@ export function ProfileView({
         if (!active) return;
         setInvites(snap.docs.map((d) => d.data() as ProfileInvite));
       } catch {
-        // ignore quietly
+        invitesLoadedRef.current = false;
       }
     };
     loadInvites();
     return () => {
       active = false;
     };
-  }, [isAdmin, isSelf]);
+  }, [isAdmin, section]);
+
+  React.useEffect(() => {
+    if (!isAdmin || section !== 'admin') return;
+    const missing = allUsers
+      .filter(
+        (u) =>
+          u.verificationStatus === 'pending' &&
+          !checkedPendingEmailIdsRef.current.has(u.uid)
+      )
+      .slice(0, 30);
+    if (missing.length === 0) return;
+    missing.forEach((u) => checkedPendingEmailIdsRef.current.add(u.uid));
+    let active = true;
+    const loadEmails = async () => {
+      const results = await Promise.all(
+        missing.map(async (u) => {
+          try {
+            const snap = await getDoc(doc(db, 'users_private', u.uid));
+            if (!snap.exists()) return null;
+            const email = (snap.data() as { email?: string }).email;
+            return email ? ([u.uid, email] as const) : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (!active) return;
+      setPendingEmails((prev) => {
+        const next = { ...prev };
+        results.forEach((pair) => {
+          if (pair) next[pair[0]] = pair[1];
+        });
+        return next;
+      });
+    };
+    void loadEmails();
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, section, allUsers]);
 
   const activeInviteByPreset = useMemo(() => {
     const map = new Map<string, ProfileInvite>();
@@ -515,8 +564,12 @@ export function ProfileView({
   };
 
   const handleGenerateInvite = async (preset: UserProfile) => {
-    if (!isAdmin || preset.claimStatus !== 'unclaimed') return;
-    if (preset.role !== 'dosen' && preset.role !== 'staf') return;
+    if (!isAdmin) return;
+    const isUnclaimedStaff =
+      preset.claimStatus === 'unclaimed' && (preset.role === 'dosen' || preset.role === 'staf');
+    const isPendingStudent =
+      preset.role === 'mahasiswa' && preset.verificationStatus === 'pending';
+    if (!isUnclaimedStaff && !isPendingStudent) return;
     setInviteBusyId(preset.uid);
     setInviteMsg('');
     try {
@@ -534,7 +587,7 @@ export function ProfileView({
         token,
         presetId: preset.uid,
         targetName: preset.displayName.slice(0, 80),
-        targetRole: preset.role,
+        targetRole: preset.role as ProfileInvite['targetRole'],
         targetStudyProgram: (preset.studyProgram || '').slice(0, 100),
         targetStaffUnit: (preset.staffUnit || '').slice(0, 80),
         status: 'active' as const,
@@ -1306,34 +1359,7 @@ export function ProfileView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-1 sm:pt-0">
-              {isSelf ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={onToggleTheme}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] cursor-pointer"
-                  >
-                    {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                    {isDark ? 'Terang' : 'Gelap'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => (canInstallPwa ? onInstallPwa() : setShowInstallHelp((v) => !v))}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Pasang
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onSignOut}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-[#C62C90] dark:text-[#F095CE] cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    Keluar
-                  </button>
-                </>
-              ) : (
+              {isSelf ? null : (
                 <>
                   {canAdminEditTarget && (
                     <button
@@ -1930,19 +1956,31 @@ export function ProfileView({
             )}
           </div>
 
-          <div className="flex items-center gap-5 mt-4 pt-3 border-t border-[#EFF1F6] dark:border-[#212638] text-xs text-[#69708A] dark:text-[#8F96B2]">
-            <span>
-              <strong className="font-mono text-[#111322] dark:text-[#F1F3FA] tabular-nums">
-                {targetPosts.length}
-              </strong>{' '}
-              kiriman
-            </span>
-            <span>
-              <strong className="font-mono text-[#111322] dark:text-[#F1F3FA] tabular-nums">
-                {targetLikesTotal}
-              </strong>{' '}
-              suka
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-[#EFF1F6] dark:border-[#212638]">
+            <div className="flex items-center gap-5 text-xs text-[#69708A] dark:text-[#8F96B2]">
+              <span>
+                <strong className="font-mono text-[#111322] dark:text-[#F1F3FA] tabular-nums">
+                  {targetPosts.length}
+                </strong>{' '}
+                kiriman
+              </span>
+              <span>
+                <strong className="font-mono text-[#111322] dark:text-[#F1F3FA] tabular-nums">
+                  {targetLikesTotal}
+                </strong>{' '}
+                suka
+              </span>
+            </div>
+            {isSelf && onCreatePost && (
+              <button
+                type="button"
+                onClick={onCreatePost}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pdti-gradient text-white text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer shrink-0"
+              >
+                <PenSquare className="w-3.5 h-3.5" />
+                Buat Kiriman
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -2510,6 +2548,52 @@ export function ProfileView({
                   <div className="text-xs font-bold text-[#111322] dark:text-[#F1F3FA]">
                     Antrean Verifikasi &amp; Klaim ({pendingUsers.length})
                   </div>
+                  {inviteBanner && pendingUsers.some((u) => u.uid === inviteBanner.presetId) && (
+                    <div className="p-3 rounded-xl bg-[#673A94]/8 dark:bg-[#673A94]/20 border border-[#673A94]/30 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-[#4B2770] dark:text-[#E2C2FF] flex items-center gap-1.5 min-w-0">
+                          <Link2 className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Link Undangan Mahasiswa: {inviteBanner.name}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setInviteBanner(null)}
+                          className="p-0.5 text-[#69708A] hover:text-[#111322] dark:hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={inviteBanner.url}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] bg-white dark:bg-[#151824]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyTextSafe(inviteBanner.url, inviteBanner.token)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#3E4095] dark:bg-[#673A94] text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                        >
+                          {inviteCopiedToken === inviteBanner.token ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              Disalin
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              Salin
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#585E75] dark:text-[#A4AAC2]">
+                        Berlaku sekali pakai khusus untuk email Google mahasiswa tersebut.
+                      </p>
+                    </div>
+                  )}
                   {pendingUsers.length === 0 ? (
                     <div className="text-sm text-[#585E75] dark:text-[#9AA1BA] py-3 text-center">
                       Tidak ada antrean verifikasi civitas saat ini.
@@ -2519,6 +2603,9 @@ export function ProfileView({
                       const claimedTarget = u.claimedProfileId
                         ? allUsers.find((x) => x.uid === u.claimedProfileId)
                         : null;
+                      const activeInv = activeInviteByPreset.get(u.uid);
+                      const studentEmail = pendingEmails[u.uid];
+                      const isBusyInv = inviteBusyId === u.uid;
                       return (
                         <div
                           key={u.uid}
@@ -2532,7 +2619,14 @@ export function ProfileView({
                                 {roleLabel(u.role)} &middot; {idLabel(u.role)}{' '}
                                 <span className="font-mono">{u.nimNidn}</span>
                                 {u.studyProgram ? ` · ${formatStudyProgramLabel(u.studyProgram)}` : ''}
+                                {u.batchYear ? ` · ${u.batchYear}` : ''}
+                                {u.classGroup ? ` · ${u.classGroup}` : ''}
                               </div>
+                              {studentEmail && (
+                                <div className="text-[11px] font-mono text-[#3E4095] dark:text-[#A8ADF7] truncate mt-0.5">
+                                  {studentEmail}
+                                </div>
+                              )}
                               {(u.staffUnit || u.faculty) && (
                                 <div className="text-xs text-[#69708A] dark:text-[#8F96B2]">
                                   {[u.staffUnit?.trim(), u.faculty?.trim()].filter(Boolean).join(' · ')}
@@ -2563,7 +2657,36 @@ export function ProfileView({
                               })()}
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {u.role === 'mahasiswa' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusyInv}
+                                  onClick={() => handleGenerateInvite(u)}
+                                  title={activeInv ? 'Salin link undangan aktif' : 'Buat link undangan sekali pakai'}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                                    activeInv
+                                      ? 'bg-[#673A94]/15 text-[#673A94] dark:text-[#CFA6F7]'
+                                      : 'bg-white dark:bg-[#151824] border border-[#DCE0EC] dark:border-[#2C3247] text-[#3E4095] dark:text-[#C7CCFF]'
+                                  }`}
+                                >
+                                  <Link2 className="w-3.5 h-3.5" />
+                                  {activeInv ? 'Salin Link' : 'Link Undangan'}
+                                </button>
+                                {activeInv && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusyInv}
+                                    onClick={() => handleRevokeInvite(activeInv)}
+                                    title="Cabut link undangan"
+                                    className="p-1.5 rounded-lg text-[#69708A] hover:text-[#C62C90] cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleVerifyUser(u, 'rejected')}

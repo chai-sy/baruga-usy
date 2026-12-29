@@ -1,0 +1,14 @@
+name = "baruga-usy-push"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0125110264"
+FIRESTORE_DATABASE_ID = "ai-studio-532e3eb7-c80a-4d1d-98be-ece1e0968803"
+ADMIN_EMAIL = "suspended.future@gmail.com"
+ALLOWED_ORIGINS = "https://ais-dev-mqxp4b5gwpfqqc2cth4yut-533272717113.asia-northeast1.run.app,https://ais-pre-mqxp4b5gwpfqqc2cth4yut-533272717113.asia-northeast1.run.app"
+
+# JANGAN taruh kunci service account di file ini!
+# Tambahkan lewat Cloudflare Dashboard -> Settings -> Variables and Secrets (Type: Secret),
+# atau jalankan:
+#   npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON

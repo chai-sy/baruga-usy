@@ -158,6 +158,7 @@
         "content": { "type": "string", "minLength": 1, "maxLength": 2500 },
         "linkUrl": { "type": "string", "maxLength": 500 },
         "linkTitle": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 500, "description": "Optional external HTTPS image URL (e.g. Cloudinary CDN; no inline base64)" },
         "pageId": { "type": "string", "maxLength": 128 },
         "pageName": { "type": "string", "maxLength": 80 },
         "isPinned": { "type": "boolean" },
@@ -204,10 +205,21 @@
         "content": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "parentId": { "type": "string", "maxLength": 128 },
         "replyToName": { "type": "string", "maxLength": 80 },
+        "likeCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["postId", "authorId", "authorName", "authorRole", "content", "parentId", "replyToName", "createdAt", "updatedAt"]
+    },
+    "CommentLike": {
+      "title": "CommentLike",
+      "description": "Tracks a user liking a comment on a post.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
     },
     "ChatRoom": {
       "title": "ChatRoom",
@@ -245,6 +257,7 @@
         "replyToId": { "type": "string", "maxLength": 128 },
         "replyToSender": { "type": "string", "maxLength": 80 },
         "replyToText": { "type": "string", "maxLength": 200 },
+        "likedBy": { "type": "array", "description": "Up to 30 UIDs who liked this message" },
         "editedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -309,7 +322,7 @@
         "token": { "type": "string", "minLength": 6, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "presetId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "targetName": { "type": "string", "minLength": 2, "maxLength": 80 },
-        "targetRole": { "type": "string", "enum": ["dosen", "staf"] },
+        "targetRole": { "type": "string", "enum": ["dosen", "staf", "mahasiswa"] },
         "targetStudyProgram": { "type": "string", "maxLength": 100 },
         "targetStaffUnit": { "type": "string", "maxLength": 80 },
         "status": { "type": "string", "enum": ["active", "used", "revoked"] },
@@ -319,6 +332,37 @@
         "usedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["token", "presetId", "targetName", "targetRole", "targetStudyProgram", "targetStaffUnit", "status", "createdBy", "usedBy", "createdAt"]
+    },
+    "ClassRoom": {
+      "title": "ClassRoom",
+      "description": "Metadata document for a closed student class group (Prodi + Angkatan + Kelas), created lazily on first message.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studyProgram": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "batchYear": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "classGroup": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "studyProgram", "batchYear", "classGroup", "createdAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Message inside a closed Kelas or MK (course) discussion group.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "senderRole": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "linkUrl": { "type": "string", "maxLength": 500 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToSender": { "type": "string", "maxLength": 80 },
+        "replyToText": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "senderId", "senderName", "senderRole", "text", "linkUrl", "createdAt"]
     }
   },
   "firestore": {
@@ -354,6 +398,18 @@
       "schema": { "$ref": "#/entities/SharedCourseSchedule" },
       "description": "Lecturer-published course schedules shared to matching students."
     },
+    "/courses/{courseId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Closed MK course discussion messages visible only to lecturer, enrolled students, and Admin."
+    },
+    "/class_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ClassRoom" },
+      "description": "Metadata for closed class discussion rooms (created lazily on first message)."
+    },
+    "/class_rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Closed class discussion messages visible only to matching class students and Admin."
+    },
     "/pages/{pageId}": {
       "schema": { "$ref": "#/entities/CampusPage" },
       "description": "Campus Pages proposed by civitas and approved by Admin."
@@ -378,6 +434,10 @@
       "schema": { "$ref": "#/entities/Comment" },
       "description": "Comments and nested replies (via parentId) on posts."
     },
+    "/posts/{postId}/comments/{commentId}/likes/{uid}": {
+      "schema": { "$ref": "#/entities/CommentLike" },
+      "description": "Atomic likes for comments."
+    },
     "/chats/{chatId}": {
       "schema": { "$ref": "#/entities/ChatRoom" },
       "description": "Direct and group chat metadata accessible only to participants."
@@ -401,6 +461,22 @@
     "/profile_invites/{inviteId}": {
       "schema": { "$ref": "#/entities/ProfileInvite" },
       "description": "Single-use invite tokens created by dev-01 to safely claim pre-created lecturer/staff profiles."
+    },
+    "/fcm_tokens/{tokenId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+          "token": { "type": "string", "minLength": 20, "maxLength": 512 },
+          "role": { "type": "string", "enum": ["mahasiswa", "dosen", "staf", "admin"] },
+          "studyProgram": { "type": "string", "maxLength": 100 },
+          "batchYear": { "type": "string", "maxLength": 10 },
+          "classGroup": { "type": "string", "maxLength": 20 },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["uid", "token", "role", "studyProgram", "batchYear", "classGroup", "updatedAt"]
+      },
+      "description": "FCM Web Push device tokens owned strictly by each user, tagged with class attributes for targeted schedule notifications via Cloudflare Worker."
     }
   }
 }

@@ -9,8 +9,11 @@ import {
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Clock3,
+  Copy,
+  Flag,
   Link2,
   Lock,
   LogOut,
@@ -33,6 +36,7 @@ import {
   makeNimRegistryKey,
   NON_PRODI_OPTION,
   roleLabel,
+  STUDENT_BATCH_YEARS,
   STUDY_PROGRAMS,
   VALIDATION_LIMITS,
 } from '../lib/constants';
@@ -103,17 +107,27 @@ export function AuthGate({
   const [nimNidn, setNimNidn] = useState(
     isBootstrappedAdmin ? DEV_DEFAULT_ID : profile?.nimNidn || ''
   );
-  const [batchYear, setBatchYear] = useState(profile?.batchYear || String(new Date().getFullYear()));
+  const [batchYear, setBatchYear] = useState(() => {
+    const fallback = String(new Date().getFullYear());
+    const valid = (STUDENT_BATCH_YEARS as readonly string[]).includes(fallback) ? fallback : '2024';
+    return profile?.batchYear && (STUDENT_BATCH_YEARS as readonly string[]).includes(profile.batchYear)
+      ? profile.batchYear
+      : valid;
+  });
   const [classGroup, setClassGroup] = useState(profile?.classGroup || 'A');
   const [bio, setBio] = useState(profile?.bio || '');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [showAbuseReport, setShowAbuseReport] = useState(false);
+  const [abuseCopied, setAbuseCopied] = useState(false);
 
-  // Single-use invite claim state for Dosen / Staf / Tendik
+  // Single-use invite claim / activation state
   const [inviteStatus, setInviteStatus] = useState<'idle' | 'loading' | 'valid' | 'invalid'>('idle');
   const [inviteError, setInviteError] = useState('');
   const [activeInvite, setActiveInvite] = useState<ProfileInvite | null>(null);
   const [selectedClaim, setSelectedClaim] = useState<UserProfile | null>(null);
+  const [activatingStudentInvite, setActivatingStudentInvite] = useState(false);
+  const [studentInviteMsg, setStudentInviteMsg] = useState('');
 
   React.useEffect(() => {
     if (isBootstrappedAdmin) {
@@ -150,7 +164,10 @@ export function AuthGate({
 
     const loadInvitePreset = async () => {
       const token = (inviteToken || '').trim();
-      if (!authUser || (profile && !editingRejected) || isBootstrappedAdmin || !token) {
+      const isPendingStudent = Boolean(
+        profile && profile.role === 'mahasiswa' && profile.verificationStatus === 'pending' && !editingRejected
+      );
+      if (!authUser || (profile && !editingRejected && !isPendingStudent) || isBootstrappedAdmin || !token) {
         if (!token) {
           setInviteStatus('idle');
           setInviteError('');
@@ -181,6 +198,23 @@ export function AuthGate({
           setInviteError(
             'Tautan undangan ini sudah digunakan, dicabut, atau tidak valid. Silakan minta tautan baru kepada dev-01 / PDTI.'
           );
+          return;
+        }
+
+        // Direct single-use activation link for a pending student account
+        if (inv.targetRole === 'mahasiswa') {
+          if (inv.presetId !== authUser.uid) {
+            setActiveInvite(null);
+            setSelectedClaim(null);
+            setInviteStatus('invalid');
+            setInviteError(
+              'Tautan undangan ini ditujukan untuk akun Google mahasiswa lain. Pastikan Anda masuk dengan email Google yang digunakan saat mendaftar.'
+            );
+            return;
+          }
+          setActiveInvite(inv);
+          setSelectedClaim(null);
+          setInviteStatus('valid');
           return;
         }
 
@@ -230,7 +264,36 @@ export function AuthGate({
     return () => {
       cancelled = true;
     };
-  }, [authUser?.uid, Boolean(profile), editingRejected, isBootstrappedAdmin, inviteToken]);
+  }, [authUser?.uid, Boolean(profile), profile?.role, profile?.verificationStatus, editingRejected, isBootstrappedAdmin, inviteToken]);
+
+  const handleActivateStudentInvite = async () => {
+    if (!authUser || !profile || !activeInvite || activeInvite.targetRole !== 'mahasiswa') return;
+    setActivatingStudentInvite(true);
+    setStudentInviteMsg('');
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'profile_invites', activeInvite.token), {
+        status: 'used',
+        usedBy: authUser.uid,
+        usedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', authUser.uid), {
+        verificationStatus: 'verified',
+        claimedProfileId: activeInvite.token,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      onClearInvite?.();
+      await onRefreshProfile();
+    } catch (error) {
+      setStudentInviteMsg(
+        'Gagal mengaktifkan akun dengan tautan ini. Tautan mungkin sudah digunakan atau kuota server sedang penuh.'
+      );
+      handleFirestoreError(error, OperationType.UPDATE, `profile_invites/${activeInvite.token}`);
+    } finally {
+      setActivatingStudentInvite(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -425,7 +488,7 @@ export function AuthGate({
   if (!authUser) {
     return (
       <div className="min-h-screen flex flex-col bg-[#F6F7FA] dark:bg-[#0C0E17] text-[#111322] dark:text-[#F1F3FA]">
-        <header className="w-full max-w-6xl mx-auto px-5 py-4 flex items-center justify-between gap-4">
+        <header className="w-full max-w-6xl mx-auto px-5 pt-3 pb-1 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 shrink-0">
             {onClose && (
               <button
@@ -449,10 +512,10 @@ export function AuthGate({
           </button>
         </header>
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-5 py-6 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-          <div className="lg:col-span-6 space-y-6">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-5 pt-2 pb-6 lg:pt-4 lg:pb-10 grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-12 items-start lg:items-center">
+          <div className="lg:col-span-6 space-y-4 lg:space-y-5">
             {inviteToken ? (
-              <div className="px-4 py-3 rounded-xl bg-[#673A94]/10 dark:bg-[#673A94]/25 border border-[#673A94]/25 flex items-start gap-2.5 text-xs font-semibold text-[#4B2770] dark:text-[#E2C2FF]">
+              <div className="px-4 py-2.5 rounded-xl bg-[#673A94]/10 dark:bg-[#673A94]/25 border border-[#673A94]/25 flex items-start gap-2.5 text-xs font-semibold text-[#4B2770] dark:text-[#E2C2FF]">
                 <Link2 className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
                   Anda membuka tautan undangan aktivasi profil Baruga USY. Silakan masuk dengan Akun Google Anda untuk memverifikasi dan mengklaim profil.
@@ -517,6 +580,47 @@ export function AuthGate({
               <p className="text-xs text-[#69708A] dark:text-[#8F96B2] leading-relaxed">
                 Ajuan klaim profil dosen/tendik dan registrasi akun bagi mahasiswa akan diverifikasi dulu oleh Tim PDTI. Platform ini sepenuhnya gratis.
               </p>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAbuseReport((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A8207A] dark:text-[#F095CE] hover:opacity-80 transition-opacity cursor-pointer"
+                >
+                  <Flag className="w-3.5 h-3.5" />
+                  Laporkan Penyalahgunaan Akun
+                </button>
+                {showAbuseReport && (
+                  <div className="mt-2.5 p-3.5 rounded-xl bg-[#FDF0F8]/80 dark:bg-[#C62C90]/12 border border-[#C62C90]/25 space-y-2 text-xs text-[#454B63] dark:text-[#D1D5E8] leading-relaxed">
+                    <div className="font-bold text-[#6E1750] dark:text-[#F7B6DF]">
+                      Akun disalahgunakan atau NIM sudah dipakai orang lain?
+                    </div>
+                    <p>
+                      Segera hubungi Tim PDTI / <strong>{DEV_DISPLAY_NAME}</strong> dengan melampirkan bukti KTM, KRS, atau tangkapan layar Siakad agar akun dapat diverifikasi dan direset.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[11px] px-2 py-1 rounded-lg bg-white dark:bg-[#151824] border border-[#C62C90]/25 text-[#111322] dark:text-[#F1F3FA]">
+                        {ADMIN_EMAIL}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(ADMIN_EMAIL);
+                            setAbuseCopied(true);
+                            window.setTimeout(() => setAbuseCopied(false), 1800);
+                          } catch {
+                            // ignore clipboard error
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#A8207A] dark:bg-[#C62C90] text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        {abuseCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {abuseCopied ? 'Disalin' : 'Salin Email'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -851,14 +955,13 @@ export function AuthGate({
                           <label className="block text-xs font-semibold text-[#454B63] dark:text-[#C7CCE0]">
                             Angkatan
                           </label>
-                          <input
-                            type="text"
-                            required
-                            maxLength={VALIDATION_LIMITS.batchYearMax}
+                          <SelectDropdown
                             value={batchYear}
-                            onChange={(e) => setBatchYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                            placeholder="2024"
-                            className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#FAFBFD] dark:bg-[#0F121D] focus:outline-none focus:ring-2 focus:ring-[#673A94]/40"
+                            onChange={setBatchYear}
+                            size="sm"
+                            ariaLabel="Angkatan"
+                            buttonClassName="bg-[#FAFBFD] dark:bg-[#0F121D] font-mono tabular-nums"
+                            options={STUDENT_BATCH_YEARS.map((yr) => ({ value: yr, label: yr }))}
                           />
                         </div>
                         <div className="space-y-1.5">
@@ -1004,9 +1107,42 @@ export function AuthGate({
             {isRejected
               ? profile.rejectionReason ||
                 'Data yang Anda kirim belum sesuai dengan data civitas USY. Silakan periksa dan kirim ulang.'
+              : profile.role === 'mahasiswa'
+              ? 'Silakan cek email Anda, link undangan akan dikirimkan dalam 1 hingga 2 hari.'
               : 'Terima kasih telah mendaftar. Demi menjaga keamanan komunitas Baruga USY, fitur interaksi dibuka setelah akun Anda disetujui Admin Pangkalan Data USY.'}
           </p>
         </div>
+
+        {!isRejected && profile.role === 'mahasiswa' && inviteToken && inviteStatus === 'valid' && activeInvite?.targetRole === 'mahasiswa' && (
+          <div className="rounded-xl border border-[#1D7A58]/35 bg-[#1D7A58]/8 dark:bg-[#1D7A58]/20 p-3.5 space-y-2.5">
+            <div className="flex items-start gap-2 text-xs text-[#166246] dark:text-[#9CE8CA] leading-relaxed">
+              <UserCheck className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Tautan undangan sekali pakai Anda valid! Klik tombol di bawah untuk langsung mengaktifkan akun <strong>{profile.displayName}</strong>.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={activatingStudentInvite}
+              onClick={handleActivateStudentInvite}
+              className="w-full py-2.5 px-4 rounded-xl bg-[#1D7A58] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer"
+            >
+              {activatingStudentInvite ? 'Mengaktifkan akun...' : 'Aktifkan Akun Sekarang'}
+            </button>
+          </div>
+        )}
+
+        {!isRejected && profile.role === 'mahasiswa' && inviteToken && inviteStatus === 'invalid' && (
+          <div className="rounded-xl border border-[#C62C90]/35 bg-[#FDF0F8] dark:bg-[#C62C90]/15 p-3 text-xs text-[#911A68] dark:text-[#F4A4D6] leading-relaxed">
+            {inviteError}
+          </div>
+        )}
+
+        {studentInviteMsg && (
+          <div className="text-xs font-medium text-[#C02652] dark:text-[#FF85A6] text-center">
+            {studentInviteMsg}
+          </div>
+        )}
 
         <div className="rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E8EAF2] dark:border-[#24293B] p-4 space-y-2 text-sm">
           <div className="flex justify-between gap-3">

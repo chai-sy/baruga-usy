@@ -235,7 +235,7 @@ export function ImageCropModal({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
-              {exporting ? 'Memproses...' : 'Pakai Gambar'}
+              {exporting ? 'Mengunggah...' : 'Pakai Gambar'}
             </button>
           </div>
         </div>

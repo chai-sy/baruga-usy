@@ -1,11 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   doc,
   serverTimestamp,
   setDoc,
   Timestamp,
 } from 'firebase/firestore';
-import { ArrowLeft, ChevronDown, ChevronUp, Hash, Link2, PenLine, Search, Send, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, Hash, Image as ImageIcon, Link2, PenLine, Search, Send, SlidersHorizontal, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   hasAdminAccess,
@@ -18,6 +18,13 @@ import {
   sanitizeUrl,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import {
+  getRemainingPostImageUploads,
+  MAX_DAILY_POST_IMAGE_UPLOADS,
+  recordPostImageUpload,
+  uploadPostImageFile,
+  validatePostImageFile,
+} from '../lib/imageUtils';
 import { resolveAndSendMentionNotifications } from '../lib/notifications';
 import {
   CampusPage,
@@ -113,9 +120,51 @@ export function TimelineView({
   const [linkUrl, setLinkUrl] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
   const [showLinkInputs, setShowLinkInputs] = useState(false);
+  const [selectedImageFile, setSelectedImageFile] = useState<File | null>(null);
+  const [selectedImagePreview, setSelectedImagePreview] = useState('');
+  const [quotaRefreshTick, setQuotaRefreshTick] = useState(0);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [isPinned, setIsPinned] = useState(false);
   const [posting, setPosting] = useState(false);
   const [formError, setFormError] = useState('');
+
+  const remainingImgQuota = useMemo(
+    () => getRemainingPostImageUploads(currentUser.uid, isAdmin),
+    [currentUser.uid, isAdmin, quotaRefreshTick]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (selectedImagePreview) URL.revokeObjectURL(selectedImagePreview);
+    };
+  }, [selectedImagePreview]);
+
+  const clearSelectedImage = () => {
+    if (selectedImagePreview) URL.revokeObjectURL(selectedImagePreview);
+    setSelectedImageFile(null);
+    setSelectedImagePreview('');
+    if (imageInputRef.current) imageInputRef.current.value = '';
+  };
+
+  const handlePickPostImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFormError('');
+    if (!isAdmin && getRemainingPostImageUploads(currentUser.uid, false) <= 0) {
+      setFormError(`Batas unggah foto kiriman hari ini (${MAX_DAILY_POST_IMAGE_UPLOADS}/hari) telah tercapai. Coba lagi besok.`);
+      e.target.value = '';
+      return;
+    }
+    const err = validatePostImageFile(file);
+    if (err) {
+      setFormError(err);
+      e.target.value = '';
+      return;
+    }
+    if (selectedImagePreview) URL.revokeObjectURL(selectedImagePreview);
+    setSelectedImageFile(file);
+    setSelectedImagePreview(URL.createObjectURL(file));
+  };
 
   const availableCategories = isAdmin
     ? POST_CATEGORIES
@@ -167,6 +216,24 @@ export function TimelineView({
 
     setPosting(true);
     try {
+      let uploadedImageUrl = '';
+      if (selectedImageFile) {
+        if (!isAdmin && getRemainingPostImageUploads(currentUser.uid, false) <= 0) {
+          setFormError(`Batas unggah foto kiriman hari ini (${MAX_DAILY_POST_IMAGE_UPLOADS}/hari) telah tercapai.`);
+          setPosting(false);
+          return;
+        }
+        try {
+          uploadedImageUrl = await uploadPostImageFile(selectedImageFile);
+        } catch (uploadErr) {
+          setFormError(
+            uploadErr instanceof Error ? uploadErr.message : 'Gagal mengunggah gambar. Coba lagi.'
+          );
+          setPosting(false);
+          return;
+        }
+      }
+
       const postId = makeSafeId('p');
       const expiresAt = Timestamp.fromMillis(Date.now() + POST_LIFETIME_MS);
       const newPostData = {
@@ -181,6 +248,7 @@ export function TimelineView({
         content: cleanContent,
         linkUrl: cleanLink,
         linkTitle: cleanLinkTitle,
+        ...(uploadedImageUrl ? { imageUrl: uploadedImageUrl } : {}),
         pageId: '',
         pageName: '',
         isPinned: isAdmin ? isPinned : false,
@@ -193,6 +261,11 @@ export function TimelineView({
         updatedAt: serverTimestamp(),
       };
       await setDoc(doc(db, 'posts', postId), newPostData);
+
+      if (uploadedImageUrl && !isAdmin) {
+        recordPostImageUpload(currentUser.uid);
+        setQuotaRefreshTick((t) => t + 1);
+      }
 
       onPostCreated({
         id: postId,
@@ -214,6 +287,7 @@ export function TimelineView({
       setContent('');
       setLinkUrl('');
       setLinkTitle('');
+      clearSelectedImage();
       setPostedAs('personal');
       setIsPinned(false);
       setShowLinkInputs(false);
@@ -398,10 +472,57 @@ export function TimelineView({
             </div>
           )}
 
+          {selectedImagePreview && (
+            <div className="relative rounded-xl overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] bg-[#F6F7FA] dark:bg-[#0F121D]">
+              <img
+                src={selectedImagePreview}
+                alt="Pratinjau gambar kiriman"
+                className="w-full max-h-72 object-contain"
+              />
+              <button
+                type="button"
+                onClick={clearSelectedImage}
+                aria-label="Hapus gambar terpilih"
+                className="absolute top-2 right-2 p-1.5 rounded-full bg-black/65 text-white hover:bg-black/80 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="px-3 py-1.5 text-[11px] text-[#585E75] dark:text-[#9AA1BA] border-t border-[#E4E7F0] dark:border-[#262B3D]">
+                Gambar akan diunggah saat Anda menekan Terbitkan (maks. 1080px).
+              </div>
+            </div>
+          )}
+
           {formError && <p className="text-xs font-medium text-[#C62C90]">{formError}</p>}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handlePickPostImage}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={posting || (!isAdmin && remainingImgQuota <= 0)}
+                onClick={() => imageInputRef.current?.click()}
+                title={
+                  isAdmin
+                    ? 'Lampirkan gambar (JPG/PNG/WebP, maks. 5 MB)'
+                    : `Lampirkan gambar (sisa ${remainingImgQuota}/${MAX_DAILY_POST_IMAGE_UPLOADS} hari ini)`
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] disabled:opacity-50 cursor-pointer"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                Gambar
+                {!isAdmin && (
+                  <span className="text-[10px] font-medium text-[#69708A] dark:text-[#8F96B2]">
+                    {remainingImgQuota}/{MAX_DAILY_POST_IMAGE_UPLOADS}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowLinkInputs((v) => !v)}
@@ -430,7 +551,7 @@ export function TimelineView({
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                {posting ? 'Mengirim...' : 'Terbitkan'}
+                {posting ? (selectedImageFile ? 'Mengunggah...' : 'Mengirim...') : 'Terbitkan'}
               </button>
             </div>
           </div>

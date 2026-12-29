@@ -17,7 +17,20 @@ export const NOTIFICATION_LIFETIME_MS = NOTIFICATION_LIFETIME_DAYS * 24 * 60 * 6
 
 export const REACTION_EMOJIS: ReactionEmoji[] = ['👍', '❤️', '😂', '😮', '🙏', '🎉'];
 
-export const CLASS_GROUPS = ['A', 'B', 'C', 'D', 'E', 'Reguler'] as const;
+export const CLASS_GROUPS = ['A', 'B', 'C', 'D', 'E', 'Reguler', 'Kelas Kerja'] as const;
+
+export const STUDENT_BATCH_YEARS = [
+  '2021',
+  '2022',
+  '2023',
+  '2024',
+  '2025',
+  '2026',
+  '2027',
+  '2028',
+  '2029',
+  '2030',
+] as const;
 
 export function makeNimRegistryKey(nim: string): string {
   const clean = nim.trim().toLowerCase().replace(/[^a-z0-9]/g, '');

@@ -85,6 +85,7 @@ export interface PostItem {
   content: string;
   linkUrl: string;
   linkTitle: string;
+  imageUrl?: string;
   pageId: string;
   pageName: string;
   isPinned: boolean;
@@ -106,6 +107,7 @@ export interface CommentItem {
   content: string;
   parentId: string;
   replyToName: string;
+  likeCount?: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -145,6 +147,7 @@ export interface ChatMessage {
   replyToId?: string;
   replyToSender?: string;
   replyToText?: string;
+  likedBy?: string[];
   editedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
@@ -194,7 +197,7 @@ export interface ProfileInvite {
   token: string;
   presetId: string;
   targetName: string;
-  targetRole: 'dosen' | 'staf';
+  targetRole: 'dosen' | 'staf' | 'mahasiswa';
   targetStudyProgram: string;
   targetStaffUnit: string;
   status: 'active' | 'used' | 'revoked';
@@ -261,6 +264,36 @@ export interface ClassReminderPreference {
   specificTime: string;
   /** Optional custom minutes before class if needed */
   minutesBefore?: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  text: string;
+  linkUrl: string;
+  replyToId?: string;
+  replyToSender?: string;
+  replyToText?: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface ClosedGroupInfo {
+  kind: 'kelas' | 'mk';
+  id: string; // roomId for kelas, courseId for mk
+  title: string; // e.g. "Kelas D3 Keperawatan · 2024 A" or "MK Anatomi"
+  subtitle: string;
+  studyProgram: string;
+  batchYear: string;
+  classGroup: string;
+  lecturerId?: string;
+  lecturerName?: string;
+  room?: string;
+  day?: TimetableEntry['day'];
+  startTime?: string;
+  endTime?: string;
 }
 
 export type AppTab = 'beranda' | 'notifikasi' | 'akademik' | 'page' | 'pesan' | 'profil' | 'admin';

@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -18,6 +21,7 @@ import {
   Check,
   Copy,
   CornerUpLeft,
+  Heart,
   Image as ImageIcon,
   LogOut,
   MessageSquarePlus,
@@ -38,6 +42,7 @@ import {
 } from '../lib/constants';
 import { compressChatImageFile, readFileAsDataUrl } from '../lib/imageUtils';
 import { resolveAndSendMentionNotifications } from '../lib/notifications';
+import { triggerDmPush } from '../lib/pushNotifications';
 import { ChatMessage, ChatRoom, UserPresence, UserProfile } from '../types';
 import { ImageCropModal } from './ImageCropModal';
 import { MentionPopover, RichTextWithMentionsAndLinks } from './MentionTools';
@@ -61,6 +66,7 @@ interface ChatViewProps {
 const EDIT_WINDOW_MS = 5 * 60 * 1000;
 const INITIAL_MSG_LIMIT = 60;
 const MSG_PAGE_STEP = 60;
+const CHECKED_CHAT_PEERS = new Set<string>();
 
 function messageMillis(msg: ChatMessage): number {
   if (msg.createdAt && typeof msg.createdAt.toMillis === 'function') {
@@ -104,6 +110,9 @@ export function ChatView({
   const [actionSheetMsg, setActionSheetMsg] = useState<ChatMessage | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const tapTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ id: string; at: number } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const msgContainerRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -147,7 +156,7 @@ export function ChatView({
     [chats, activeChatId]
   );
 
-  // Ensure peer avatars load immediately even if a brand-new user joined or updated their photo after initial load
+  // Load missing chat peers at most once per session (never re-read users who simply have no photo)
   useEffect(() => {
     if (!onMemberLoaded) return;
     const dmPeerIds = new Set<string>();
@@ -163,10 +172,10 @@ export function ChatView({
       });
     }
     dmPeerIds.forEach((uid) => {
-      const existing = members.find((m) => m.uid === uid);
-      if (existing && existing.photoUrl) return;
-      if (fetchedPeersRef.current.has(uid)) return;
+      if (members.some((m) => m.uid === uid)) return;
+      if (fetchedPeersRef.current.has(uid) || CHECKED_CHAT_PEERS.has(uid)) return;
       fetchedPeersRef.current.add(uid);
+      CHECKED_CHAT_PEERS.add(uid);
       getDoc(doc(db, 'users', uid))
         .then((snap) => {
           if (snap.exists()) {
@@ -174,7 +183,8 @@ export function ChatView({
           }
         })
         .catch(() => {
-          // allow retry on next mount
+          fetchedPeersRef.current.delete(uid);
+          CHECKED_CHAT_PEERS.delete(uid);
         });
     });
   }, [chats, activeChat?.id, members, currentUser.uid, onMemberLoaded]);
@@ -551,6 +561,17 @@ export function ChatView({
           chatRoom: activeChat,
         }).catch(() => {});
       }
+
+      if (activeChat.type === 'dm') {
+        const recipientId = activeChat.participantIds.find((id) => id !== currentUser.uid);
+        if (recipientId) {
+          triggerDmPush({
+            chatId: activeChat.id,
+            recipientId,
+            text: lastSummary,
+          }).catch(() => {});
+        }
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `chats/${activeChat.id}/messages`);
       setChatError('Gagal mengirim pesan. Periksa koneksi lalu coba lagi.');
@@ -564,7 +585,23 @@ export function ChatView({
     setActionBusy(true);
     try {
       const isCreatorOfGroup = activeChat.type === 'group' && activeChat.creatorId === currentUser.uid;
-      if (isCreatorOfGroup) {
+      const otherAlreadyHidDm =
+        activeChat.type === 'dm' &&
+        Array.isArray(activeChat.hiddenBy) &&
+        activeChat.hiddenBy.some((uid) => uid !== currentUser.uid);
+
+      if (isCreatorOfGroup || otherAlreadyHidDm) {
+        // Permanently delete all messages in batches to save Firestore storage
+        while (true) {
+          const msgSnap = await getDocs(
+            query(collection(db, 'chats', activeChat.id, 'messages'), limit(400))
+          );
+          if (msgSnap.empty) break;
+          const batch = writeBatch(db);
+          msgSnap.docs.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+          if (msgSnap.size < 400) break;
+        }
         await deleteDoc(doc(db, 'chats', activeChat.id));
         onChatDeleted(activeChat.id);
       } else {
@@ -579,6 +616,7 @@ export function ChatView({
       onSelectChat(null);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `chats/${activeChat.id}`);
+      setChatError('Gagal menghapus percakapan. Silakan coba lagi.');
     } finally {
       setActionBusy(false);
     }
@@ -632,11 +670,67 @@ export function ChatView({
     setActionSheetMsg(null);
   };
 
-  const startLongPress = (msg: ChatMessage) => {
+  const handleToggleLikeMessage = async (msg: ChatMessage) => {
+    if (!activeChat) return;
+    const currentLikes = Array.isArray(msg.likedBy) ? msg.likedBy : [];
+    const alreadyLiked = currentLikes.includes(currentUser.uid);
+    if (!alreadyLiked && currentLikes.length >= 30) return;
+
+    const nextLikes = alreadyLiked
+      ? currentLikes.filter((id) => id !== currentUser.uid)
+      : [...currentLikes, currentUser.uid];
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msg.id ? { ...m, likedBy: nextLikes } : m))
+    );
+    try {
+      await updateDoc(doc(db, 'chats', activeChat.id, 'messages', msg.id), {
+        likedBy: alreadyLiked ? arrayRemove(currentUser.uid) : arrayUnion(currentUser.uid),
+      });
+    } catch (error) {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, likedBy: currentLikes } : m))
+      );
+      handleFirestoreError(error, OperationType.UPDATE, `chats/${activeChat.id}/messages/${msg.id}`);
+    }
+  };
+
+  const handleBubbleTouchStart = (msg: ChatMessage) => {
+    longPressFiredRef.current = false;
     if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = window.setTimeout(() => {
-      setActionSheetMsg(msg);
-    }, 420);
+      longPressFiredRef.current = true;
+      if (msg.text) {
+        void copyMessageText(msg);
+      } else {
+        setActionSheetMsg(msg);
+      }
+    }, 480);
+  };
+
+  const handleBubbleTouchEnd = (msg: ChatMessage) => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (longPressFiredRef.current) return;
+
+    const now = Date.now();
+    const prev = lastTapRef.current;
+    if (prev && prev.id === msg.id && now - prev.at < 260) {
+      if (tapTimerRef.current) {
+        window.clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      lastTapRef.current = null;
+      void handleToggleLikeMessage(msg);
+      return;
+    }
+    lastTapRef.current = { id: msg.id, at: now };
+    if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = window.setTimeout(() => {
+      lastTapRef.current = null;
+      startReply(msg);
+    }, 240);
   };
 
   const cancelLongPress = () => {
@@ -665,9 +759,9 @@ export function ChatView({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 lg:space-y-3 lg:h-full lg:flex lg:flex-col lg:min-h-0">
       {/* Header stays visible on desktop and on mobile chat list; hidden when a mobile chat is maximized */}
-      <div className={`flex-wrap items-center justify-between gap-2 ${activeChat ? 'hidden lg:flex' : 'flex'}`}>
+      <div className={`shrink-0 flex-wrap items-center justify-between gap-2 ${activeChat ? 'hidden lg:flex' : 'flex'}`}>
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">Pesan</h1>
           <p className="text-xs sm:text-sm text-[#585E75] dark:text-[#9AA1BA]">
@@ -842,8 +936,8 @@ export function ChatView({
         </div>
       )}
 
-      {/* Split Workspace: desktop 2-pane, mobile maximized full-height active conversation */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:h-[calc(100dvh-10.5rem)] lg:min-h-[500px]">
+      {/* Split Workspace: desktop 2-pane filling viewport cleanly (no outer scroll), mobile fullscreen active conversation */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:flex-1 lg:min-h-0">
         {/* Chat List */}
         <div
           className={`lg:col-span-4 bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-3 flex flex-col gap-3 lg:h-full lg:overflow-hidden ${
@@ -1107,7 +1201,7 @@ export function ChatView({
                       ? 'Keluar dari grup ini?'
                       : activeChat.type === 'group' && activeChat.creatorId === currentUser.uid
                       ? 'Hapus grup ini secara permanen untuk semua anggota?'
-                      : 'Hapus percakapan ini dari daftar chat Anda? (Muncul lagi jika ada pesan baru.)'}
+                      : 'Anda yakin? Menghapus pesan ini akan menghilangkan riwayat pesan Anda secara permanen.'}
                   </span>
                   <div className="flex items-center gap-2">
                     <button
@@ -1168,6 +1262,8 @@ export function ChatView({
                   messages.map((msg) => {
                     const mine = msg.senderId === currentUser.uid;
                     const editable = canEditMessage(msg);
+                    const likedBy = Array.isArray(msg.likedBy) ? msg.likedBy : [];
+                    const iLiked = likedBy.includes(currentUser.uid);
                     return (
                       <div
                         key={msg.id}
@@ -1184,63 +1280,105 @@ export function ChatView({
                           </button>
                         )}
                         <div className={`flex items-end gap-1.5 max-w-[88%] ${mine ? 'flex-row-reverse' : 'flex-row'}`}>
-                          <div
-                            onTouchStart={() => startLongPress(msg)}
-                            onTouchEnd={cancelLongPress}
-                            onTouchMove={cancelLongPress}
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              setActionSheetMsg(msg);
-                            }}
-                            className={`rounded-2xl px-3.5 py-2 text-sm leading-relaxed break-words select-text ${
-                              mine
-                                ? 'bg-pdti-gradient text-white rounded-br-md'
-                                : 'bg-white dark:bg-[#1C2132] text-[#111322] dark:text-[#F1F3FA] border border-[#E6E9F2] dark:border-[#282E42] rounded-bl-md'
-                            }`}
-                          >
-                            {/* Quoted reply */}
-                            {msg.replyToId && (
+                          <div className="relative">
+                            <div
+                              onTouchStart={() => handleBubbleTouchStart(msg)}
+                              onTouchEnd={(e) => {
+                                const target = e.target as HTMLElement | null;
+                                if (target?.closest('a,button,img')) return;
+                                e.preventDefault();
+                                handleBubbleTouchEnd(msg);
+                              }}
+                              onTouchMove={cancelLongPress}
+                              onDoubleClick={() => void handleToggleLikeMessage(msg)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setActionSheetMsg(msg);
+                              }}
+                              className={`rounded-2xl px-3.5 py-2 text-sm leading-relaxed break-words select-none sm:select-text ${
+                                mine
+                                  ? 'bg-pdti-gradient text-white rounded-br-md'
+                                  : 'bg-white dark:bg-[#1C2132] text-[#111322] dark:text-[#F1F3FA] border border-[#E6E9F2] dark:border-[#282E42] rounded-bl-md'
+                              }`}
+                            >
+                              {/* Quoted reply */}
+                              {msg.replyToId && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    scrollToMessage(msg.replyToId!);
+                                  }}
+                                  className={`block w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 text-[11px] leading-snug cursor-pointer ${
+                                    mine
+                                      ? 'bg-white/15 border-white/75 text-white/95'
+                                      : 'bg-[#F3F4F9] dark:bg-[#121625] border-[#673A94] text-[#4F556D] dark:text-[#C7CCE0]'
+                                  }`}
+                                >
+                                  <div className="font-bold truncate">{msg.replyToSender || 'Pesan'}</div>
+                                  <div className="truncate opacity-85">{msg.replyToText || '…'}</div>
+                                </button>
+                              )}
+
+                              {/* Attached image */}
+                              {msg.imageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLightboxImageUrl(msg.imageUrl || null);
+                                  }}
+                                  className="block mb-1.5 rounded-xl overflow-hidden max-w-[240px] sm:max-w-[280px] cursor-zoom-in"
+                                >
+                                  <img
+                                    src={msg.imageUrl}
+                                    alt="Gambar pesan"
+                                    className="w-full h-auto max-h-72 object-cover"
+                                  />
+                                </button>
+                              )}
+
+                              {msg.text && (
+                                <RichTextWithMentionsAndLinks
+                                  text={msg.text}
+                                  users={members}
+                                  onOpenProfile={onOpenProfile}
+                                  inverse={mine}
+                                />
+                              )}
+                            </div>
+
+                            {likedBy.length > 0 && (
                               <button
                                 type="button"
-                                onClick={() => scrollToMessage(msg.replyToId!)}
-                                className={`block w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 text-[11px] leading-snug cursor-pointer ${
-                                  mine
-                                    ? 'bg-white/15 border-white/75 text-white/95'
-                                    : 'bg-[#F3F4F9] dark:bg-[#121625] border-[#673A94] text-[#4F556D] dark:text-[#C7CCE0]'
+                                onClick={() => void handleToggleLikeMessage(msg)}
+                                aria-label="Suka pesan"
+                                className={`absolute -bottom-2.5 ${
+                                  mine ? 'left-1.5' : 'right-1.5'
+                                } inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold shadow-sm border cursor-pointer ${
+                                  iLiked
+                                    ? 'bg-[#FDF0F8] dark:bg-[#3A1930] border-[#C62C90]/40 text-[#C62C90] dark:text-[#F48FD0]'
+                                    : 'bg-white dark:bg-[#1C2132] border-[#E4E7F0] dark:border-[#2C3247] text-[#585E75] dark:text-[#AEB4CC]'
                                 }`}
                               >
-                                <div className="font-bold truncate">{msg.replyToSender || 'Pesan'}</div>
-                                <div className="truncate opacity-85">{msg.replyToText || '…'}</div>
+                                <Heart className={`w-2.5 h-2.5 ${iLiked ? 'fill-current' : ''}`} />
+                                {likedBy.length > 1 && <span className="tabular-nums">{likedBy.length}</span>}
                               </button>
-                            )}
-
-                            {/* Attached image */}
-                            {msg.imageUrl && (
-                              <button
-                                type="button"
-                                onClick={() => setLightboxImageUrl(msg.imageUrl || null)}
-                                className="block mb-1.5 rounded-xl overflow-hidden max-w-[240px] sm:max-w-[280px] cursor-zoom-in"
-                              >
-                                <img
-                                  src={msg.imageUrl}
-                                  alt="Gambar pesan"
-                                  className="w-full h-auto max-h-72 object-cover"
-                                />
-                              </button>
-                            )}
-
-                            {msg.text && (
-                              <RichTextWithMentionsAndLinks
-                                text={msg.text}
-                                users={members}
-                                onOpenProfile={onOpenProfile}
-                                inverse={mine}
-                              />
                             )}
                           </div>
 
                           {/* Desktop quick actions on hover */}
                           <div className="hidden sm:flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleLikeMessage(msg)}
+                              title={iLiked ? 'Batalkan suka' : 'Sukai pesan'}
+                              className={`p-1 rounded-lg hover:bg-[#ECEEF5] dark:hover:bg-[#1E2233] cursor-pointer ${
+                                iLiked ? 'text-[#C62C90]' : 'text-[#69708A] hover:text-[#C62C90]'
+                              }`}
+                            >
+                              <Heart className={`w-3.5 h-3.5 ${iLiked ? 'fill-current' : ''}`} />
+                            </button>
                             <button
                               type="button"
                               onClick={() => startReply(msg)}
@@ -1261,7 +1399,7 @@ export function ChatView({
                             )}
                           </div>
                         </div>
-                        <span className="text-[10px] text-[#8E95AE] mt-0.5 px-1 tabular-nums flex items-center gap-1">
+                        <span className={`text-[10px] text-[#8E95AE] px-1 tabular-nums flex items-center gap-1 ${likedBy.length > 0 ? 'mt-2.5' : 'mt-0.5'}`}>
                           {formatRelativeTime(msg.createdAt)}
                           {msg.editedAt && <span className="italic">· diedit</span>}
                           {copiedId === msg.id && <span className="text-[#1D7A58] font-semibold">· Disalin</span>}
@@ -1417,6 +1555,25 @@ export function ChatView({
             <div className="px-3 py-2 text-[11px] text-[#69708A] dark:text-[#8F96B2] truncate border-b border-[#EFF1F6] dark:border-[#212638]">
               {actionSheetMsg.senderName}: {actionSheetMsg.text || '📷 Gambar'}
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                void handleToggleLikeMessage(actionSheetMsg);
+                setActionSheetMsg(null);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold hover:bg-[#F3F4F9] dark:hover:bg-[#1E2233] cursor-pointer"
+            >
+              <Heart
+                className={`w-4 h-4 text-[#C62C90] ${
+                  Array.isArray(actionSheetMsg.likedBy) && actionSheetMsg.likedBy.includes(currentUser.uid)
+                    ? 'fill-current'
+                    : ''
+                }`}
+              />
+              {Array.isArray(actionSheetMsg.likedBy) && actionSheetMsg.likedBy.includes(currentUser.uid)
+                ? 'Batalkan Suka'
+                : 'Sukai Pesan'}
+            </button>
             <button
               type="button"
               onClick={() => startReply(actionSheetMsg)}

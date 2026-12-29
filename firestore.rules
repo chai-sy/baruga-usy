@@ -94,6 +94,14 @@ service cloud.firestore {
       );
     }
 
+    // Strict HTTPS-only for timeline/page posts so inline base64 never bloats bulk feed reads
+    function isValidPostImageUrl(url) {
+      return url is string && url.size() <= 500 && (
+        url == '' ||
+        url.matches('^https://.*')
+      );
+    }
+
     // ---------------------------------------------------------
     // Entity Validation Blueprints
     // ---------------------------------------------------------
@@ -232,7 +240,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'authorId', 'authorName', 'authorRole', 'authorFaculty', 'authorStudyProgram',
         'postedAs', 'postedAsLabel',
-        'category', 'content', 'linkUrl', 'linkTitle', 'pageId', 'pageName',
+        'category', 'content', 'linkUrl', 'linkTitle', 'imageUrl', 'pageId', 'pageName',
         'isPinned', 'likeCount', 'reactionCounts', 'commentCount', 'status', 'expiresAt',
         'createdAt', 'updatedAt'
       ]) &&
@@ -247,6 +255,7 @@ service cloud.firestore {
       data.content is string && data.content.size() >= 1 && data.content.size() <= 2500 &&
       isValidOptionalUrl(data.linkUrl) &&
       data.linkTitle is string && data.linkTitle.size() <= 120 &&
+      (!('imageUrl' in data) || isValidPostImageUrl(data.imageUrl)) &&
       data.pageId is string && data.pageId.size() <= 128 &&
       (data.pageId == '' || isValidId(data.pageId)) &&
       data.pageName is string && data.pageName.size() <= 80 &&
@@ -267,7 +276,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'postId', 'authorId', 'authorName', 'authorRole', 'content',
-        'parentId', 'replyToName', 'createdAt', 'updatedAt'
+        'parentId', 'replyToName', 'likeCount', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.postId) &&
       isValidId(data.authorId) &&
@@ -277,6 +286,7 @@ service cloud.firestore {
       data.parentId is string && data.parentId.size() <= 128 &&
       (data.parentId == '' || isValidId(data.parentId)) &&
       data.replyToName is string && data.replyToName.size() <= 80 &&
+      (!('likeCount' in data) || (data.likeCount is int && data.likeCount >= 0)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -310,7 +320,7 @@ service cloud.firestore {
       return data.keys().hasAll(['chatId', 'senderId', 'senderName', 'senderRole', 'text', 'linkUrl', 'createdAt']) &&
       data.keys().hasOnly([
         'chatId', 'senderId', 'senderName', 'senderRole', 'text', 'linkUrl',
-        'imageUrl', 'replyToId', 'replyToSender', 'replyToText', 'editedAt', 'createdAt'
+        'imageUrl', 'replyToId', 'replyToSender', 'replyToText', 'likedBy', 'editedAt', 'createdAt'
       ]) &&
       isValidId(data.chatId) &&
       isValidId(data.senderId) &&
@@ -323,6 +333,7 @@ service cloud.firestore {
       (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128 && (data.replyToId == '' || isValidId(data.replyToId)))) &&
       (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 80)) &&
       (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 200)) &&
+      (!('likedBy' in data) || (data.likedBy is list && data.likedBy.size() <= 30 && (data.likedBy.size() == 0 || data.likedBy[0] is string))) &&
       (!('editedAt' in data) || data.editedAt is timestamp) &&
       data.createdAt is timestamp;
     }
@@ -387,7 +398,7 @@ service cloud.firestore {
       isValidId(data.token) &&
       isValidId(data.presetId) &&
       data.targetName is string && data.targetName.size() >= 2 && data.targetName.size() <= 80 &&
-      data.targetRole in ['dosen', 'staf'] &&
+      data.targetRole in ['dosen', 'staf', 'mahasiswa'] &&
       data.targetStudyProgram is string && data.targetStudyProgram.size() <= 100 &&
       data.targetStaffUnit is string && data.targetStaffUnit.size() <= 80 &&
       data.status in ['active', 'used', 'revoked'] &&
@@ -395,6 +406,63 @@ service cloud.firestore {
       (data.usedBy == '' || isValidId(data.usedBy)) &&
       data.createdAt is timestamp &&
       (!('usedAt' in data) || data.usedAt is timestamp);
+    }
+
+    function isValidClassRoom(data) {
+      return data.keys().hasAll(['roomId', 'studyProgram', 'batchYear', 'classGroup', 'createdAt']) &&
+      data.keys().hasOnly(['roomId', 'studyProgram', 'batchYear', 'classGroup', 'createdAt']) &&
+      isValidId(data.roomId) &&
+      data.studyProgram is string && data.studyProgram.size() >= 2 && data.studyProgram.size() <= 100 &&
+      data.batchYear is string && data.batchYear.size() >= 4 && data.batchYear.size() <= 10 &&
+      data.classGroup is string && data.classGroup.size() >= 1 && data.classGroup.size() <= 20 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidGroupMessage(data) {
+      return data.keys().hasAll(['groupId', 'senderId', 'senderName', 'senderRole', 'text', 'linkUrl', 'createdAt']) &&
+      data.keys().hasOnly([
+        'groupId', 'senderId', 'senderName', 'senderRole', 'text', 'linkUrl',
+        'replyToId', 'replyToSender', 'replyToText', 'createdAt'
+      ]) &&
+      isValidId(data.groupId) &&
+      isValidId(data.senderId) &&
+      data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+      data.senderRole in ['mahasiswa', 'dosen', 'staf', 'admin'] &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+      isValidOptionalUrl(data.linkUrl) &&
+      (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128 && (data.replyToId == '' || isValidId(data.replyToId)))) &&
+      (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 80)) &&
+      (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 200)) &&
+      data.createdAt is timestamp;
+    }
+
+    function isUserClassMatch(studyProgram, batchYear, classGroup) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return u.role == 'mahasiswa' &&
+        u.studyProgram == studyProgram &&
+        u.batchYear == batchYear &&
+        u.classGroup == classGroup;
+    }
+
+    function isCourseGroupMember(courseId) {
+      let c = get(/databases/$(database)/documents/courses/$(courseId)).data;
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isAdmin() ||
+        c.lecturerId == request.auth.uid ||
+        (u.role == 'mahasiswa' &&
+         u.studyProgram == c.studyProgram &&
+         u.batchYear == c.batchYear &&
+         (c.classGroup == 'Semua' || u.classGroup == c.classGroup));
+    }
+
+    function isClassRoomMember(roomId) {
+      let r = get(/databases/$(database)/documents/class_rooms/$(roomId)).data;
+      return isAdmin() || isUserClassMatch(r.studyProgram, r.batchYear, r.classGroup);
+    }
+
+    function isClassRoomMemberAfter(roomId) {
+      let r = getAfter(/databases/$(database)/documents/class_rooms/$(roomId)).data;
+      return isAdmin() || isUserClassMatch(r.studyProgram, r.batchYear, r.classGroup);
     }
 
     // ---------------------------------------------------------
@@ -487,7 +555,18 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'faculty', 'studyProgram', 'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl',
               'claimedProfileId', 'verificationStatus', 'rejectionReason', 'updatedAt'
-            ]))
+            ])) ||
+          (isOwner(uid) &&
+            existing().role == 'mahasiswa' &&
+            existing().verificationStatus == 'pending' &&
+            incoming().verificationStatus == 'verified' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'claimedProfileId', 'updatedAt']) &&
+            incoming().claimedProfileId is string && isValidId(incoming().claimedProfileId) &&
+            get(/databases/$(database)/documents/profile_invites/$(incoming().claimedProfileId)).data.status == 'active' &&
+            get(/databases/$(database)/documents/profile_invites/$(incoming().claimedProfileId)).data.presetId == uid &&
+            get(/databases/$(database)/documents/profile_invites/$(incoming().claimedProfileId)).data.targetRole == 'mahasiswa' &&
+            getAfter(/databases/$(database)/documents/profile_invites/$(incoming().claimedProfileId)).data.status == 'used' &&
+            getAfter(/databases/$(database)/documents/profile_invites/$(incoming().claimedProfileId)).data.usedBy == request.auth.uid)
         );
 
       allow delete: if isValidId(uid) && isAdmin();
@@ -543,6 +622,56 @@ service cloud.firestore {
         (isAdmin() || existing().lecturerId == request.auth.uid);
       allow delete: if isValidId(courseId) && isVerifiedCivitas() &&
         (isAdmin() || existing().lecturerId == request.auth.uid);
+
+      // Closed MK course discussion messages (lecturer + matching students + hidden admin)
+      match /messages/{messageId} {
+        allow get: if isValidId(courseId) && isValidId(messageId) &&
+          isVerifiedCivitas() && isCourseGroupMember(courseId);
+        allow list: if isVerifiedCivitas() && isCourseGroupMember(courseId);
+        allow create: if isValidId(courseId) && isValidId(messageId) &&
+          isVerifiedCivitas() && isCourseGroupMember(courseId) &&
+          isValidGroupMessage(incoming()) &&
+          incoming().groupId == courseId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(courseId) && isValidId(messageId) &&
+          (isAdmin() || (isVerifiedCivitas() && existing().senderId == request.auth.uid));
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Closed Student Class Groups (Prodi + Angkatan + Kelas)
+    // ---------------------------------------------------------
+    match /class_rooms/{roomId} {
+      allow get: if isValidId(roomId) && isVerifiedCivitas() && (
+        resource == null ||
+        isAdmin() ||
+        isUserClassMatch(existing().studyProgram, existing().batchYear, existing().classGroup)
+      );
+      allow list: if false;
+      allow create: if isValidId(roomId) && isVerifiedCivitas() &&
+        isValidClassRoom(incoming()) &&
+        incoming().roomId == roomId &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || isUserClassMatch(incoming().studyProgram, incoming().batchYear, incoming().classGroup));
+      allow update: if false;
+      allow delete: if isValidId(roomId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(roomId) && isValidId(messageId) &&
+          isVerifiedCivitas() && isClassRoomMember(roomId);
+        allow list: if isVerifiedCivitas() && isClassRoomMember(roomId);
+        allow create: if isValidId(roomId) && isValidId(messageId) &&
+          isVerifiedCivitas() && isClassRoomMemberAfter(roomId) &&
+          isValidGroupMessage(incoming()) &&
+          incoming().groupId == roomId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(roomId) && isValidId(messageId) &&
+          (isAdmin() || (isVerifiedCivitas() && existing().senderId == request.auth.uid));
+      }
     }
 
     // ---------------------------------------------------------
@@ -761,8 +890,37 @@ service cloud.firestore {
             (isAdmin() && postId.matches('^demo_.*') && commentId.matches('^demo_.*') && incoming().authorId.matches('^demo_.*'))
           );
 
-        allow update: if false;
+        allow update: if isVerifiedCivitas() &&
+          isValidId(postId) && isValidId(commentId) &&
+          isValidComment(incoming()) &&
+          incoming().postId == existing().postId &&
+          incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.status == 'active' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'updatedAt']) &&
+          (
+            ((!('likeCount' in existing()) ? incoming().likeCount == 1 : incoming().likeCount - existing().likeCount == 1) &&
+              existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid))) ||
+            (('likeCount' in existing()) && existing().likeCount - incoming().likeCount == 1 &&
+              !existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)))
+          );
         allow delete: if isValidId(postId) && isValidId(commentId) && (isAdmin() || existing().authorId == request.auth.uid);
+
+        match /likes/{uid} {
+          allow get: if isValidId(postId) && isValidId(commentId) && isValidId(uid) && isVerifiedCivitas();
+          allow list: if isVerifiedCivitas() && existing().uid == request.auth.uid;
+          allow create: if isVerifiedCivitas() &&
+            isValidId(postId) && isValidId(commentId) && isValidId(uid) &&
+            isOwner(uid) &&
+            incoming().keys().hasAll(['uid', 'createdAt']) &&
+            incoming().keys().hasOnly(['uid', 'createdAt']) &&
+            incoming().uid == request.auth.uid &&
+            incoming().createdAt == request.time &&
+            get(/databases/$(database)/documents/posts/$(postId)).data.status == 'active';
+          allow update: if false;
+          allow delete: if isValidId(postId) && isValidId(commentId) && isValidId(uid) && isOwner(uid);
+        }
       }
     }
 
@@ -804,6 +962,11 @@ service cloud.firestore {
 
       allow delete: if isValidId(chatId) && isVerifiedCivitas() && (
         (existing().type == 'group' && existing().creatorId == request.auth.uid) ||
+        (existing().type == 'dm' &&
+          request.auth.uid in existing().participantIds &&
+          'hiddenBy' in existing() &&
+          existing().hiddenBy is list &&
+          existing().hiddenBy.size() >= 1) ||
         isAdmin()
       );
 
@@ -823,17 +986,27 @@ service cloud.firestore {
 
         allow update: if isVerifiedCivitas() &&
           isValidId(chatId) && isValidId(messageId) &&
-          existing().senderId == request.auth.uid &&
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
-          request.time <= existing().createdAt + duration.value(5, 'm') &&
           isValidChatMessage(incoming()) &&
           incoming().chatId == existing().chatId &&
           incoming().senderId == existing().senderId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().editedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt']);
+          (
+            (existing().senderId == request.auth.uid &&
+              request.time <= existing().createdAt + duration.value(5, 'm') &&
+              incoming().editedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['likedBy'])
+          );
 
-        allow delete: if isValidId(chatId) && isValidId(messageId) && existing().senderId == request.auth.uid;
+        allow delete: if isValidId(chatId) && isValidId(messageId) && (
+          existing().senderId == request.auth.uid ||
+          (isVerifiedCivitas() &&
+            get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'dm' &&
+            request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
+            'hiddenBy' in get(/databases/$(database)/documents/chats/$(chatId)).data &&
+            get(/databases/$(database)/documents/chats/$(chatId)).data.hiddenBy.size() >= 1)
+        );
       }
     }
 
@@ -841,8 +1014,17 @@ service cloud.firestore {
     // In-App Notifications (recipient-only reads, verified senders)
     // ---------------------------------------------------------
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isVerifiedCivitas() && existing().recipientId == request.auth.uid;
-      allow list: if isVerifiedCivitas() && existing().recipientId == request.auth.uid;
+      allow get: if isValidId(notifId) && (
+        isAdmin() ||
+        (isVerifiedCivitas() && (
+          existing().recipientId == request.auth.uid ||
+          (existing().senderId == request.auth.uid && existing().type in ['comment', 'mention'])
+        ))
+      );
+      allow list: if isAdmin() || (isVerifiedCivitas() && (
+        existing().recipientId == request.auth.uid ||
+        (existing().senderId == request.auth.uid && existing().type in ['comment', 'mention'])
+      ));
       allow create: if isVerifiedCivitas() &&
         isValidId(notifId) &&
         isValidNotification(incoming()) &&
@@ -857,7 +1039,10 @@ service cloud.firestore {
         incoming().read is bool;
       allow delete: if isValidId(notifId) && (
         isAdmin() ||
-        (isVerifiedCivitas() && existing().recipientId == request.auth.uid)
+        (isVerifiedCivitas() && (
+          existing().recipientId == request.auth.uid ||
+          (existing().senderId == request.auth.uid && existing().type in ['comment', 'mention'])
+        ))
       );
     }
 
@@ -906,7 +1091,12 @@ service cloud.firestore {
         incoming().usedBy == '' &&
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/users/$(incoming().presetId)) &&
-        get(/databases/$(database)/documents/users/$(incoming().presetId)).data.claimStatus == 'unclaimed';
+        (
+          get(/databases/$(database)/documents/users/$(incoming().presetId)).data.claimStatus == 'unclaimed' ||
+          (incoming().targetRole == 'mahasiswa' &&
+            get(/databases/$(database)/documents/users/$(incoming().presetId)).data.role == 'mahasiswa' &&
+            get(/databases/$(database)/documents/users/$(incoming().presetId)).data.verificationStatus == 'pending')
+        );
 
       allow update: if isValidId(inviteId) &&
         isValidProfileInvite(incoming()) &&
@@ -925,7 +1115,10 @@ service cloud.firestore {
             incoming().usedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedBy', 'usedAt']) &&
             existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.claimedProfileId == existing().presetId)
+            (getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.claimedProfileId == existing().presetId ||
+              (existing().targetRole == 'mahasiswa' &&
+                existing().presetId == request.auth.uid &&
+                getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.claimedProfileId == inviteId)))
         );
 
       allow delete: if isAdmin() && isValidId(inviteId);
@@ -948,6 +1141,53 @@ service cloud.firestore {
         incoming().lastSeenAt == request.time;
 
       allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // ---------------------------------------------------------
+    // FCM Web Push Device Tokens (strictly owner-scoped; Worker uses Service Account)
+    // ---------------------------------------------------------
+    match /fcm_tokens/{tokenId} {
+      function isValidFcmToken(data) {
+        return data.keys().hasAll([
+          'uid', 'token', 'role', 'studyProgram', 'batchYear', 'classGroup', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'token', 'role', 'studyProgram', 'batchYear', 'classGroup', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.token is string && data.token.size() >= 20 && data.token.size() <= 512 &&
+        data.role in ['mahasiswa', 'dosen', 'staf', 'admin'] &&
+        data.studyProgram is string && data.studyProgram.size() <= 100 &&
+        data.batchYear is string && data.batchYear.size() <= 10 &&
+        data.classGroup is string && data.classGroup.size() <= 20 &&
+        data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(tokenId) && isVerifiedCivitas() && (
+        isAdmin() || resource.data.uid == request.auth.uid
+      );
+      allow list: if isVerifiedCivitas() && (
+        isAdmin() || resource.data.uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedCivitas() &&
+        isValidId(tokenId) &&
+        isValidFcmToken(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().role == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role);
+
+      allow update: if isVerifiedCivitas() &&
+        isValidId(tokenId) &&
+        isValidFcmToken(incoming()) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().role == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role);
+
+      allow delete: if isValidId(tokenId) && isVerifiedCivitas() && (
+        isAdmin() || existing().uid == request.auth.uid
+      );
     }
   }
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { BarChart3, BellRing, CalendarDays, Calculator, Lock, Plus, Save, Trash2, X } from 'lucide-react';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { BarChart3, BellRing, CalendarDays, Calculator, Lock, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   ACCENT_SWATCHES,
@@ -13,6 +13,12 @@ import {
   WEEK_DAYS,
 } from '../lib/constants';
 import { dispatchNotifications } from '../lib/notifications';
+import {
+  enablePushNotifications,
+  getPushPermission,
+  getSavedPushTokenId,
+  triggerClassSchedulePush,
+} from '../lib/pushNotifications';
 import {
   AcademicDataDoc,
   ClassReminderMode,
@@ -79,8 +85,58 @@ export function AcademicView({
   );
   const [targetBatch, setTargetBatch] = useState<string>(String(new Date().getFullYear()));
   const [targetClassGroup, setTargetClassGroup] = useState<string>('A');
+  const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
   const [scheduleNotice, setScheduleNotice] = useState('');
   const [updatingClassGroup, setUpdatingClassGroup] = useState(false);
+  const [pushEnabledHere, setPushEnabledHere] = useState(() =>
+    Boolean(getSavedPushTokenId(currentUser.uid) && getPushPermission() === 'granted')
+  );
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushHint, setPushHint] = useState('');
+
+  const handleEnablePushInline = async () => {
+    setPushBusy(true);
+    setPushHint('');
+    try {
+      const res = await enablePushNotifications(currentUser);
+      setPushEnabledHere(res.ok);
+      setPushHint(res.message);
+      if (res.ok) setTimeout(() => setPushHint(''), 4500);
+    } catch (err) {
+      setPushHint(err instanceof Error ? err.message : 'Gagal mengaktifkan notifikasi.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const resetClassForm = () => {
+    setEditingCourseId(null);
+    setCourseName('');
+    setLecturer('');
+    setRoom('');
+    setCredits(2);
+    setColor('indigo');
+  };
+
+  const startEditClass = (item: TimetableEntry) => {
+    const shared = sharedCourses.find((c) => c.id === item.id);
+    setEditingCourseId(item.id);
+    setCourseName(shared?.courseName || item.courseName);
+    setRoom(shared?.room ?? item.room);
+    setDay(shared?.day || item.day);
+    setStartTime(shared?.startTime || item.startTime);
+    setEndTime(shared?.endTime || item.endTime);
+    setCredits(shared?.credits ?? item.credits);
+    setColor(shared?.color || item.color);
+    if (isDosen) {
+      setTargetProdi(shared?.studyProgram || item.studyProgram || targetProdi);
+      setTargetBatch(shared?.batchYear || item.batchYear || targetBatch);
+      setTargetClassGroup(shared?.classGroup || item.classGroup || 'A');
+    } else {
+      setLecturer(item.lecturer);
+    }
+    setShowAddClass(true);
+  };
 
   // GPA form
   const [selectedSemester, setSelectedSemester] = useState<number>(1);
@@ -162,7 +218,9 @@ export function AcademicView({
     const cleanBatch = (targetBatch.trim().replace(/\D/g, '').slice(0, 4) || String(new Date().getFullYear()));
     const cleanClassLabel = isDosen ? formatClassLabel(targetProdi, targetClassGroup) : lecturer.trim().slice(0, 60);
 
-    const id = makeSafeId('cls');
+    const isEditing = Boolean(editingCourseId);
+    const id = editingCourseId || makeSafeId('cls');
+    const existingShared = isEditing ? sharedCourses.find((c) => c.id === id) : undefined;
     const entry: TimetableEntry = {
       id,
       courseName: cleanName,
@@ -183,31 +241,50 @@ export function AcademicView({
         : {}),
     };
 
-    const next = [...timetable, entry].sort((a, b) => a.startTime.localeCompare(b.startTime));
+    const next = (
+      isEditing ? timetable.map((item) => (item.id === id ? entry : item)) : [...timetable, entry]
+    ).sort((a, b) => a.startTime.localeCompare(b.startTime));
     await persistAcademic(next, gpaCourses);
 
     if (isDosen) {
       try {
-        await setDoc(doc(db, 'courses', id), {
-          courseName: cleanName,
-          lecturerId: currentUser.uid,
-          lecturerName: currentUser.displayName.slice(0, 80),
-          studyProgram: targetProdi,
-          batchYear: cleanBatch,
-          classGroup: targetClassGroup,
-          room: cleanRoom,
-          day,
-          startTime,
-          endTime,
-          credits: cleanCredits,
-          color,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        const newShared: SharedCourseSchedule = {
+        if (isEditing) {
+          await updateDoc(doc(db, 'courses', id), {
+            courseName: cleanName,
+            lecturerName: currentUser.displayName.slice(0, 80),
+            studyProgram: targetProdi,
+            batchYear: cleanBatch,
+            classGroup: targetClassGroup,
+            room: cleanRoom,
+            day,
+            startTime,
+            endTime,
+            credits: cleanCredits,
+            color,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'courses', id), {
+            courseName: cleanName,
+            lecturerId: currentUser.uid,
+            lecturerName: currentUser.displayName.slice(0, 80),
+            studyProgram: targetProdi,
+            batchYear: cleanBatch,
+            classGroup: targetClassGroup,
+            room: cleanRoom,
+            day,
+            startTime,
+            endTime,
+            credits: cleanCredits,
+            color,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const savedShared: SharedCourseSchedule = {
           id,
           courseName: cleanName,
-          lecturerId: currentUser.uid,
+          lecturerId: existingShared?.lecturerId || currentUser.uid,
           lecturerName: currentUser.displayName.slice(0, 80),
           studyProgram: targetProdi,
           batchYear: cleanBatch,
@@ -218,10 +295,11 @@ export function AcademicView({
           endTime,
           credits: cleanCredits,
           color,
+          ...(existingShared?.createdAt ? { createdAt: existingShared.createdAt } : {}),
         };
-        onCourseCreated(newShared);
+        onCourseCreated(savedShared);
 
-        // Notify matching verified students
+        // Notify matching verified students (in-app)
         const matchingStudents = allUsers.filter((u) => {
           if (u.role !== 'mahasiswa' || u.verificationStatus !== 'verified') return false;
           if (u.studyProgram !== targetProdi) return false;
@@ -229,21 +307,40 @@ export function AcademicView({
           if (targetClassGroup === 'Semua') return true;
           return !u.classGroup || u.classGroup === targetClassGroup;
         });
+        const notifTitle = isEditing
+          ? `Perubahan Jadwal: ${cleanName} (${cleanClassLabel})`
+          : `Jadwal Baru: ${cleanName} (${cleanClassLabel})`;
+        const notifBody = `${day}, ${startTime}–${endTime}${cleanRoom ? ` · ${cleanRoom}` : ''} oleh ${currentUser.displayName}.`;
         if (matchingStudents.length > 0) {
           await dispatchNotifications({
             recipientIds: matchingStudents.map((s) => s.uid),
             sender: currentUser,
             type: 'class_schedule',
-            title: `Jadwal Baru: ${cleanName} (${cleanClassLabel})`,
-            body: `${day}, ${startTime}–${endTime}${cleanRoom ? ` · ${cleanRoom}` : ''} oleh ${currentUser.displayName}.`,
+            title: notifTitle,
+            body: notifBody,
             targetType: 'academic',
             targetId: id,
           });
         }
+
+        // Fire external Web Push notification via Cloudflare Worker (FCM HTTP v1 API)
+        triggerClassSchedulePush({
+          action: isEditing ? 'updated' : 'created',
+          courseId: id,
+          courseName: cleanName,
+          studyProgram: targetProdi,
+          batchYear: cleanBatch,
+          classGroup: targetClassGroup,
+          day,
+          startTime,
+          endTime,
+          room: cleanRoom,
+        }).catch(() => {});
+
         setScheduleNotice(
           matchingStudents.length > 0
-            ? `Tersinkron ke ${matchingStudents.length} mahasiswa ${cleanClassLabel} (${cleanBatch}).`
-            : `Jadwal ${cleanClassLabel} (${cleanBatch}) diterbitkan.`
+            ? `${isEditing ? 'Perubahan tersinkron' : 'Tersinkron'} ke ${matchingStudents.length} mahasiswa ${cleanClassLabel} (${cleanBatch}).`
+            : `Jadwal ${cleanClassLabel} (${cleanBatch}) ${isEditing ? 'diperbarui' : 'diterbitkan'}.`
         );
         setTimeout(() => setScheduleNotice(''), 4000);
       } catch (error) {
@@ -251,9 +348,7 @@ export function AcademicView({
       }
     }
 
-    setCourseName('');
-    setLecturer('');
-    setRoom('');
+    resetClassForm();
     setSelectedDay(day);
     setShowAddClass(false);
   };
@@ -530,6 +625,26 @@ export function AcademicView({
             </div>
           )}
 
+          {isStudent && (!pushEnabledHere || pushHint) && (
+            <div className="bg-white dark:bg-[#151824] border border-[#E4E7F0] dark:border-[#262B3D] rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="text-xs text-[#4F556D] dark:text-[#AEB4CC] leading-snug">
+                <span className="font-bold text-[#111322] dark:text-[#F1F3FA]">Notifikasi Push Jadwal:</span>{' '}
+                {pushHint || 'Aktifkan agar kabar perubahan jadwal dari dosen langsung muncul di perangkat Anda.'}
+              </div>
+              {!pushEnabledHere && (
+                <button
+                  type="button"
+                  disabled={pushBusy}
+                  onClick={() => void handleEnablePushInline()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  {pushBusy ? 'Mengaktifkan...' : 'Aktifkan notifikasi'}
+                </button>
+              )}
+            </div>
+          )}
+
           {isStudent && onUpdateStudentClassGroup && (
             <div className="bg-[#3E4095]/[0.06] dark:bg-[#3E4095]/20 border border-[#3E4095]/20 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="text-xs text-[#2D2F73] dark:text-[#D5D8FF] leading-snug">
@@ -608,11 +723,24 @@ export function AcademicView({
             >
               <div className="flex items-center justify-between">
                 <span className="text-sm font-bold">
-                  {isDosen ? 'Tambah Jadwal Mengajar' : isStaff ? 'Tambah Agenda Kerja' : 'Tambah Jadwal Kuliah'}
+                  {editingCourseId
+                    ? isDosen
+                      ? 'Ubah Jadwal Mengajar'
+                      : isStaff
+                      ? 'Ubah Agenda Kerja'
+                      : 'Ubah Jadwal Kuliah'
+                    : isDosen
+                    ? 'Tambah Jadwal Mengajar'
+                    : isStaff
+                    ? 'Tambah Agenda Kerja'
+                    : 'Tambah Jadwal Kuliah'}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setShowAddClass(false)}
+                  onClick={() => {
+                    resetClassForm();
+                    setShowAddClass(false);
+                  }}
                   className="p-1 text-[#69708A] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -771,7 +899,7 @@ export function AcademicView({
                   disabled={saving}
                   className="px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
                 >
-                  {saving ? 'Menyimpan...' : 'Simpan ke Jadwal'}
+                  {saving ? 'Menyimpan...' : editingCourseId ? 'Simpan Perubahan' : 'Simpan ke Jadwal'}
                 </button>
               </div>
             </form>
@@ -830,23 +958,35 @@ export function AcademicView({
                           (isStaff ? 'Lokasi belum diisi' : 'Ruang belum diisi')}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteClass(item.id, item.isShared)}
-                      disabled={isStudent && item.isShared}
-                      className={`p-1.5 shrink-0 ${
-                        isStudent && item.isShared
-                          ? 'text-[#69708A]/50 cursor-default'
-                          : 'text-[#69708A] hover:text-[#C62C90] cursor-pointer'
-                      }`}
-                      title={isStudent && item.isShared ? 'Jadwal resmi dari dosen' : 'Hapus jadwal'}
-                    >
-                      {isStudent && item.isShared ? (
-                        <Lock className="w-3.5 h-3.5" />
-                      ) : (
-                        <Trash2 className="w-4 h-4" />
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {!(isStudent && item.isShared) && (
+                        <button
+                          type="button"
+                          onClick={() => startEditClass(item)}
+                          className="p-1.5 text-[#69708A] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] cursor-pointer"
+                          title="Ubah jadwal"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteClass(item.id, item.isShared)}
+                        disabled={isStudent && item.isShared}
+                        className={`p-1.5 shrink-0 ${
+                          isStudent && item.isShared
+                            ? 'text-[#69708A]/50 cursor-default'
+                            : 'text-[#69708A] hover:text-[#C62C90] cursor-pointer'
+                        }`}
+                        title={isStudent && item.isShared ? 'Jadwal resmi dari dosen' : 'Hapus jadwal'}
+                      >
+                        {isStudent && item.isShared ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 );
               })
@@ -888,14 +1028,24 @@ export function AcademicView({
                             {readOnlyShared ? (
                               <Lock className="w-3 h-3 text-[#69708A]/60 shrink-0" />
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteClass(item.id, item.isShared)}
-                                className="opacity-0 group-hover:opacity-100 text-[#69708A] hover:text-[#C62C90] cursor-pointer"
-                                title="Hapus"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
+                              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditClass(item)}
+                                  className="text-[#69708A] hover:text-[#3E4095] dark:hover:text-[#A8ADF7] cursor-pointer"
+                                  title="Ubah"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteClass(item.id, item.isShared)}
+                                  className="text-[#69708A] hover:text-[#C62C90] cursor-pointer"
+                                  title="Hapus"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
                             )}
                           </div>
                           <div className="text-xs font-bold leading-snug text-[#111322] dark:text-[#F1F3FA]">

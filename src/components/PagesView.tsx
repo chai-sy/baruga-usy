@@ -57,9 +57,14 @@ import {
   UserProfile,
 } from '../types';
 import {
+  getRemainingPostImageUploads,
+  MAX_DAILY_POST_IMAGE_UPLOADS,
   readFileAsDataUrl,
+  recordPostImageUpload,
   sanitizeAvatarUrl,
   sanitizeBannerUrl,
+  uploadPostImageFile,
+  validatePostImageFile,
 } from '../lib/imageUtils';
 import { CharCountdown } from './CharCountdown';
 import { ImageCropModal } from './ImageCropModal';
@@ -148,7 +153,51 @@ export function PagesView({
   const [postCat, setPostCat] = useState<PostCategory>('Umum');
   const [postedAs, setPostedAs] = useState<'personal' | 'unit' | 'page'>('personal');
   const [linkUrl, setLinkUrl] = useState('');
+  const [postImageFile, setPostImageFile] = useState<File | null>(null);
+  const [postImagePreview, setPostImagePreview] = useState('');
+  const [postImageError, setPostImageError] = useState('');
+  const [postQuotaTick, setPostQuotaTick] = useState(0);
+  const pagePostImageInputRef = useRef<HTMLInputElement | null>(null);
   const [posting, setPosting] = useState(false);
+
+  const remainingPageImgQuota = useMemo(
+    () => getRemainingPostImageUploads(currentUser.uid, isAdmin),
+    [currentUser.uid, isAdmin, postQuotaTick]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (postImagePreview) URL.revokeObjectURL(postImagePreview);
+    };
+  }, [postImagePreview]);
+
+  const clearPagePostImage = () => {
+    if (postImagePreview) URL.revokeObjectURL(postImagePreview);
+    setPostImageFile(null);
+    setPostImagePreview('');
+    setPostImageError('');
+    if (pagePostImageInputRef.current) pagePostImageInputRef.current.value = '';
+  };
+
+  const handlePickPagePostImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPostImageError('');
+    if (!isAdmin && getRemainingPostImageUploads(currentUser.uid, false) <= 0) {
+      setPostImageError(`Batas unggah foto kiriman hari ini (${MAX_DAILY_POST_IMAGE_UPLOADS}/hari) telah tercapai.`);
+      e.target.value = '';
+      return;
+    }
+    const err = validatePostImageFile(file);
+    if (err) {
+      setPostImageError(err);
+      e.target.value = '';
+      return;
+    }
+    if (postImagePreview) URL.revokeObjectURL(postImagePreview);
+    setPostImageFile(file);
+    setPostImagePreview(URL.createObjectURL(file));
+  };
 
   // Inside Page detail: Admin / Manager editing & manager assignment
   const [showEditPage, setShowEditPage] = useState(false);
@@ -505,7 +554,26 @@ export function PagesView({
     const cleanLink = linkUrl.trim() ? sanitizeUrl(linkUrl) : '';
 
     setPosting(true);
+    setPostImageError('');
     try {
+      let uploadedImageUrl = '';
+      if (postImageFile) {
+        if (!isAdmin && getRemainingPostImageUploads(currentUser.uid, false) <= 0) {
+          setPostImageError(`Batas unggah foto kiriman hari ini (${MAX_DAILY_POST_IMAGE_UPLOADS}/hari) telah tercapai.`);
+          setPosting(false);
+          return;
+        }
+        try {
+          uploadedImageUrl = await uploadPostImageFile(postImageFile);
+        } catch (uploadErr) {
+          setPostImageError(
+            uploadErr instanceof Error ? uploadErr.message : 'Gagal mengunggah gambar. Coba lagi.'
+          );
+          setPosting(false);
+          return;
+        }
+      }
+
       const postId = makeSafeId('p');
       const expiresAt = Timestamp.fromMillis(Date.now() + POST_LIFETIME_MS);
       const batch = writeBatch(db);
@@ -530,6 +598,7 @@ export function PagesView({
         content: cleanContent,
         linkUrl: cleanLink,
         linkTitle: cleanLink ? 'Tautan Laman' : '',
+        ...(uploadedImageUrl ? { imageUrl: uploadedImageUrl } : {}),
         pageId: selectedPage.id,
         pageName: selectedPage.name,
         isPinned: false,
@@ -547,6 +616,10 @@ export function PagesView({
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      if (uploadedImageUrl && !isAdmin) {
+        recordPostImageUpload(currentUser.uid);
+        setPostQuotaTick((t) => t + 1);
+      }
       onPostCreated({ id: postId, ...data, createdAt: null, updatedAt: null });
 
       resolveAndSendMentionNotifications({
@@ -563,6 +636,7 @@ export function PagesView({
       setPostContent('');
       setPostedAs('personal');
       setLinkUrl('');
+      clearPagePostImage();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'posts');
     } finally {
@@ -1222,8 +1296,28 @@ export function PagesView({
                   </div>
                 </div>
               )}
+              {postImagePreview && (
+                <div className="relative rounded-xl overflow-hidden border border-[#E4E7F0] dark:border-[#262B3D] bg-[#F6F7FA] dark:bg-[#0F121D]">
+                  <img
+                    src={postImagePreview}
+                    alt="Pratinjau gambar kiriman"
+                    className="w-full max-h-64 object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearPagePostImage}
+                    aria-label="Hapus gambar terpilih"
+                    className="absolute top-2 right-2 p-1.5 rounded-full bg-black/65 text-white hover:bg-black/80 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+              {postImageError && (
+                <p className="text-xs font-medium text-[#C62C90]">{postImageError}</p>
+              )}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 min-w-0">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 min-w-0">
                   <SelectDropdown
                     value={postCat}
                     onChange={(v) => setPostCat(v as PostCategory)}
@@ -1235,6 +1329,32 @@ export function PagesView({
                       label: c,
                     }))}
                   />
+                  <input
+                    ref={pagePostImageInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handlePickPagePostImage}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={posting || (!isAdmin && remainingPageImgQuota <= 0)}
+                    onClick={() => pagePostImageInputRef.current?.click()}
+                    title={
+                      isAdmin
+                        ? 'Lampirkan gambar (JPG/PNG/WebP, maks. 5 MB)'
+                        : `Lampirkan gambar (sisa ${remainingPageImgQuota}/${MAX_DAILY_POST_IMAGE_UPLOADS} hari ini)`
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-2 sm:py-1.5 text-xs font-semibold rounded-xl sm:rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] hover:bg-[#F0F2F7] dark:hover:bg-[#1E2233] disabled:opacity-50 shrink-0 cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Gambar</span>
+                    {!isAdmin && (
+                      <span className="text-[10px] font-medium text-[#69708A] dark:text-[#8F96B2]">
+                        {remainingPageImgQuota}/{MAX_DAILY_POST_IMAGE_UPLOADS}
+                      </span>
+                    )}
+                  </button>
                   <input
                     type="url"
                     value={linkUrl}
@@ -1251,7 +1371,7 @@ export function PagesView({
                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    Kirim
+                    {posting && postImageFile ? 'Mengunggah...' : 'Kirim'}
                   </button>
                 </div>
               </div>

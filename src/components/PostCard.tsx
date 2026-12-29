@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   increment,
   limit,
@@ -28,6 +29,7 @@ import {
   Send,
   SmilePlus,
   Trash2,
+  X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -44,7 +46,13 @@ import {
   timelineIdentity,
   VALIDATION_LIMITS,
 } from '../lib/constants';
-import { dispatchNotifications, resolveAndSendMentionNotifications } from '../lib/notifications';
+import { sanitizePostImageUrl } from '../lib/imageUtils';
+import {
+  deleteNotificationsForComment,
+  dispatchNotifications,
+  resolveAndSendMentionNotifications,
+} from '../lib/notifications';
+import { triggerCommentPush } from '../lib/pushNotifications';
 import {
   CampusPage,
   CommentItem,
@@ -139,6 +147,17 @@ export function PostCard({
   const isPdtiUnit = Boolean(isUnitPost && post.postedAsLabel?.toLowerCase().includes('pdti'));
   const [expanded, setExpanded] = useState(focused);
   const [activeHighlightId, setActiveHighlightId] = useState('');
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const safePostImageUrl = post.imageUrl ? sanitizePostImageUrl(post.imageUrl) : '';
+
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxOpen]);
 
   const isLongContent =
     post.content.length > READ_MORE_CHAR_LIMIT || post.content.split('\n').length > 5;
@@ -151,6 +170,9 @@ export function PostCard({
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
+  const [likedCommentIds, setLikedCommentIds] = useState<Set<string>>(new Set());
+  const [likingCommentId, setLikingCommentId] = useState<string | null>(null);
+  const checkedCommentLikesRef = useRef<Set<string>>(new Set());
 
   const [commentText, setCommentText] = useState('');
   const [replyTarget, setReplyTarget] = useState<{ parentId: string; replyToName: string } | null>(null);
@@ -183,10 +205,92 @@ export function PostCard({
       const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CommentItem, 'id'>) }));
       setComments(list);
       setCommentsLoaded(true);
+      if (currentUser) {
+        const toCheck = list.filter(
+          (c) => (c.likeCount || 0) > 0 && !checkedCommentLikesRef.current.has(c.id)
+        );
+        if (toCheck.length > 0) {
+          toCheck.forEach((c) => checkedCommentLikesRef.current.add(c.id));
+          Promise.all(
+            toCheck.map(async (c) => {
+              try {
+                const likeSnap = await getDoc(
+                  doc(db, 'posts', post.id, 'comments', c.id, 'likes', currentUser.uid)
+                );
+                return likeSnap.exists() ? c.id : null;
+              } catch {
+                return null;
+              }
+            })
+          ).then((ids) => {
+            setLikedCommentIds((prev) => {
+              const next = new Set(prev);
+              ids.forEach((id) => {
+                if (id) next.add(id);
+              });
+              return next;
+            });
+          });
+        }
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, `posts/${post.id}/comments`);
     } finally {
       setLoadingComments(false);
+    }
+  };
+
+  const handleToggleCommentLike = async (comment: CommentItem) => {
+    if (!currentUser || onRequireAuth) {
+      onRequireAuth?.('menyukai komentar');
+      return;
+    }
+    if (likingCommentId === comment.id) return;
+    setLikingCommentId(comment.id);
+    const alreadyLiked = likedCommentIds.has(comment.id);
+    const nextCount = Math.max(0, (comment.likeCount || 0) + (alreadyLiked ? -1 : 1));
+    setLikedCommentIds((prev) => {
+      const next = new Set(prev);
+      if (alreadyLiked) next.delete(comment.id);
+      else next.add(comment.id);
+      return next;
+    });
+    setComments((prev) =>
+      prev.map((c) => (c.id === comment.id ? { ...c, likeCount: nextCount } : c))
+    );
+    try {
+      const batch = writeBatch(db);
+      const likeRef = doc(db, 'posts', post.id, 'comments', comment.id, 'likes', currentUser.uid);
+      if (alreadyLiked) {
+        batch.delete(likeRef);
+        batch.update(doc(db, 'posts', post.id, 'comments', comment.id), {
+          likeCount: increment(-1),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(likeRef, {
+          uid: currentUser.uid,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'posts', post.id, 'comments', comment.id), {
+          likeCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      setLikedCommentIds((prev) => {
+        const next = new Set(prev);
+        if (alreadyLiked) next.add(comment.id);
+        else next.delete(comment.id);
+        return next;
+      });
+      setComments((prev) =>
+        prev.map((c) => (c.id === comment.id ? { ...c, likeCount: comment.likeCount || 0 } : c))
+      );
+      handleFirestoreError(error, OperationType.UPDATE, `posts/${post.id}/comments/${comment.id}`);
+    } finally {
+      setLikingCommentId(null);
     }
   };
 
@@ -292,7 +396,31 @@ export function PostCard({
           targetType: 'post',
           targetId: post.id,
           commentId,
+          deterministicPerRecipient: true,
         }).catch(() => {});
+        triggerCommentPush({
+          postId: post.id,
+          commentId,
+          recipientId: post.authorId,
+          text: snippet,
+          isReply: false,
+        }).catch(() => {});
+      }
+      if (parentId) {
+        const parentComment = comments.find((c) => c.id === parentId);
+        if (
+          parentComment &&
+          parentComment.authorId !== currentUser.uid &&
+          parentComment.authorId !== post.authorId
+        ) {
+          triggerCommentPush({
+            postId: post.id,
+            commentId,
+            recipientId: parentComment.authorId,
+            text: snippet,
+            isReply: true,
+          }).catch(() => {});
+        }
       }
       if (allUsers && allUsers.length > 0) {
         resolveAndSendMentionNotifications({
@@ -323,6 +451,13 @@ export function PostCard({
       await batch.commit();
       setComments((prev) => prev.filter((c) => c.id !== comment.id));
       onUpdated(post.id, { commentCount: Math.max(0, post.commentCount - 1) });
+      // Also clean up any unread/sent notifications for this comment (non-blocking)
+      deleteNotificationsForComment({
+        commentId: comment.id,
+        commentAuthorId: comment.authorId,
+        postAuthorId: post.authorId,
+        isAdmin,
+      }).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `posts/${post.id}/comments/${comment.id}`);
     }
@@ -813,6 +948,23 @@ export function PostCard({
         )}
       </div>
 
+      {/* Attached Post Image (Cloudinary HTTPS URL only; lazy loaded to save bandwidth) */}
+      {safePostImageUrl && (
+        <button
+          type="button"
+          onClick={() => setLightboxOpen(true)}
+          aria-label="Perbesar gambar kiriman"
+          className="block w-full rounded-xl overflow-hidden bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] hover:border-[#673A94]/45 transition-colors cursor-zoom-in"
+        >
+          <img
+            src={safePostImageUrl}
+            alt="Lampiran gambar kiriman"
+            loading="lazy"
+            className="w-full max-h-[460px] object-contain"
+          />
+        </button>
+      )}
+
       {/* Rich Link Preview Card (automatic for attached linkUrl or first URL in text; zero Storage cost) */}
       {previewUrl && (
         <a
@@ -1097,6 +1249,8 @@ export function PostCard({
                       authorBadge={commentBadge}
                       users={allUsers}
                       highlighted={activeHighlightId === comment.id}
+                      isLiked={likedCommentIds.has(comment.id)}
+                      onToggleLike={() => void handleToggleCommentLike(comment)}
                       canDelete={Boolean(currentUser && (isAdmin || comment.authorId === currentUser.uid))}
                       onReply={() => startReply(comment.id, comment.authorName)}
                       onDelete={() => handleDeleteComment(comment)}
@@ -1120,6 +1274,8 @@ export function PostCard({
                               users={allUsers}
                               isReply
                               highlighted={activeHighlightId === reply.id}
+                              isLiked={likedCommentIds.has(reply.id)}
+                              onToggleLike={() => void handleToggleCommentLike(reply)}
                               canDelete={Boolean(currentUser && (isAdmin || reply.authorId === currentUser.uid))}
                               onReply={() => startReply(comment.id, reply.authorName)}
                               onDelete={() => handleDeleteComment(reply)}
@@ -1185,6 +1341,31 @@ export function PostCard({
           </form>
         </div>
       )}
+
+      {lightboxOpen && safePostImageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau gambar kiriman"
+          onClick={() => setLightboxOpen(false)}
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(false)}
+            aria-label="Tutup gambar"
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/15 text-white hover:bg-white/25 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={safePostImageUrl}
+            alt="Lampiran gambar kiriman"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl"
+          />
+        </div>
+      )}
     </article>
   );
 }
@@ -1195,6 +1376,8 @@ function CommentRow({
   users,
   isReply,
   highlighted,
+  isLiked,
+  onToggleLike,
   canDelete,
   onReply,
   onDelete,
@@ -1206,12 +1389,15 @@ function CommentRow({
   users?: UserProfile[];
   isReply?: boolean;
   highlighted?: boolean;
+  isLiked: boolean;
+  onToggleLike: () => void;
   canDelete: boolean;
   onReply: () => void;
   onDelete: () => void;
   onOpenProfile?: (uid: string, fallbackName?: string) => void;
   onHashtagClick?: (tag: string) => void;
 }) {
+  const likeCount = comment.likeCount || 0;
   return (
     <div
       id={`comment-${comment.id}`}
@@ -1261,13 +1447,28 @@ function CommentRow({
           onHashtagClick={onHashtagClick}
         />
       </p>
-      <button
-        type="button"
-        onClick={onReply}
-        className="text-xs font-semibold text-[#585E75] dark:text-[#9AA1BA] hover:text-[#673A94] dark:hover:text-[#CFA6F7] cursor-pointer"
-      >
-        Balas
-      </button>
+      <div className="flex items-center gap-4 pt-0.5">
+        <button
+          type="button"
+          onClick={onToggleLike}
+          aria-label={isLiked ? 'Batalkan suka komentar' : 'Sukai komentar'}
+          className={`inline-flex items-center gap-1 text-xs font-semibold transition-colors cursor-pointer ${
+            isLiked
+              ? 'text-[#C62C90] dark:text-[#F48FD0]'
+              : 'text-[#585E75] dark:text-[#9AA1BA] hover:text-[#C62C90]'
+          }`}
+        >
+          <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`} />
+          <span>{likeCount > 0 ? likeCount : 'Suka'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onReply}
+          className="text-xs font-semibold text-[#585E75] dark:text-[#9AA1BA] hover:text-[#673A94] dark:hover:text-[#CFA6F7] cursor-pointer"
+        >
+          Balas
+        </button>
+      </div>
     </div>
   );
 }
