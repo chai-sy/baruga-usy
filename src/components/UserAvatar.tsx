@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Laptop, Smartphone } from 'lucide-react';
 import { getInitials } from '../lib/constants';
 import { UserRole } from '../types';
 
@@ -10,6 +11,17 @@ interface UserAvatarProps {
   textClassName?: string;
   variant?: 'default' | 'pdti-gradient';
   isOnline?: boolean;
+  onlineDevice?: 'mobile' | 'web';
+}
+
+function getAvatarBadgeSize(className: string): 'dot' | 'sm' | 'md' {
+  if (/(^|\s)(w-[1-8]|sm:w-[1-8])(\s|$)/.test(className) && !/(sm:w-(9|10|11|12|14|16|20|24))/.test(className)) {
+    return 'dot';
+  }
+  if (/(^|\s)(w-(14|16|20|24|28)|sm:w-(14|16|20|24|28))(\s|$)/.test(className)) {
+    return 'md';
+  }
+  return 'sm';
 }
 
 export function UserAvatar({
@@ -20,6 +32,7 @@ export function UserAvatar({
   textClassName = 'text-xs',
   variant = 'default',
   isOnline,
+  onlineDevice,
 }: UserAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(() => Boolean(photoUrl && photoUrl.startsWith('data:')));
@@ -86,22 +99,44 @@ export function UserAvatar({
     return avatarEl;
   }
 
+  const badgeSize = getAvatarBadgeSize(className);
+  const showDeviceIcon = badgeSize !== 'dot' && (onlineDevice === 'mobile' || onlineDevice === 'web');
+  const statusLabel =
+    onlineDevice === 'mobile'
+      ? 'Aktif sekarang (HP)'
+      : onlineDevice === 'web'
+      ? 'Aktif sekarang (Web/Laptop)'
+      : 'Aktif sekarang';
+
   return (
     <span
-      className="relative inline-flex items-center justify-center shrink-0 rounded-full p-[3px] bg-pdti-gradient overflow-visible"
-      title="Aktif sekarang"
-      aria-label="Aktif sekarang"
+      className="relative inline-flex items-center justify-center shrink-0 rounded-full overflow-visible"
+      title={statusLabel}
+      aria-label={statusLabel}
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-[2px] rounded-full pdti-online-glow"
+        className="pointer-events-none absolute -inset-[3px] rounded-full pdti-online-glow"
       />
+      <span className="relative z-10 inline-flex rounded-full">
+        {avatarEl}
+      </span>
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 rounded-full pdti-online-ring"
-      />
-      <span className="relative z-10 inline-flex rounded-full bg-white dark:bg-[#151824] p-[1.5px]">
-        {avatarEl}
+        className={`pointer-events-none absolute z-20 rounded-full bg-pdti-gradient ring-[1.5px] ring-white dark:ring-[#151824] flex items-center justify-center text-white shadow-xs ${
+          showDeviceIcon
+            ? badgeSize === 'md'
+              ? 'bottom-0 right-0 w-5 h-5'
+              : 'bottom-[-1px] right-[-1px] w-[15px] h-[15px]'
+            : 'bottom-0 right-0 w-2.5 h-2.5'
+        }`}
+      >
+        {showDeviceIcon &&
+          (onlineDevice === 'mobile' ? (
+            <Smartphone className={badgeSize === 'md' ? 'w-3 h-3 stroke-[2.25]' : 'w-[9px] h-[9px] stroke-[2.5]'} />
+          ) : (
+            <Laptop className={badgeSize === 'md' ? 'w-3 h-3 stroke-[2.25]' : 'w-[9px] h-[9px] stroke-[2.5]'} />
+          ))}
       </span>
     </span>
   );

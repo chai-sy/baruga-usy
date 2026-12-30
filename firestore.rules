@@ -180,7 +180,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'courseName', 'lecturerId', 'lecturerName', 'studyProgram', 'batchYear',
-        'classGroup', 'room', 'day', 'startTime', 'endTime', 'credits', 'color',
+        'classGroup', 'room', 'deliveryMode', 'day', 'startTime', 'endTime', 'credits', 'color',
         'createdAt', 'updatedAt'
       ]) &&
       data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 80 &&
@@ -188,8 +188,9 @@ service cloud.firestore {
       data.lecturerName is string && data.lecturerName.size() >= 2 && data.lecturerName.size() <= 80 &&
       data.studyProgram is string && data.studyProgram.size() >= 2 && data.studyProgram.size() <= 100 &&
       data.batchYear is string && data.batchYear.size() >= 4 && data.batchYear.size() <= 10 &&
-      data.classGroup is string && data.classGroup.size() >= 1 && data.classGroup.size() <= 20 &&
+      data.classGroup is string && data.classGroup.size() >= 1 && data.classGroup.size() <= 40 &&
       data.room is string && data.room.size() <= 40 &&
+      (!('deliveryMode' in data) || data.deliveryMode in ['luring', 'daring']) &&
       data.day in ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'] &&
       data.startTime is string && data.startTime.size() <= 10 &&
       data.endTime is string && data.endTime.size() <= 10 &&
@@ -458,7 +459,8 @@ service cloud.firestore {
         (u.role == 'mahasiswa' &&
          u.studyProgram == c.studyProgram &&
          u.batchYear == c.batchYear &&
-         (c.classGroup == 'Semua' || u.classGroup == c.classGroup));
+         (c.classGroup == 'Semua' || u.classGroup == c.classGroup ||
+          c.classGroup.split(',').hasAny([u.classGroup])));
     }
 
     function isClassRoomMember(roomId) {
@@ -1171,9 +1173,10 @@ service cloud.firestore {
         isValidId(uid) &&
         isOwner(uid) &&
         incoming().keys().hasAll(['uid', 'isOnline', 'lastSeenAt']) &&
-        incoming().keys().hasOnly(['uid', 'isOnline', 'lastSeenAt']) &&
+        incoming().keys().hasOnly(['uid', 'isOnline', 'device', 'lastSeenAt']) &&
         incoming().uid == request.auth.uid &&
         incoming().isOnline is bool &&
+        (!('device' in incoming()) || incoming().device in ['mobile', 'web']) &&
         incoming().lastSeenAt == request.time;
 
       allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());

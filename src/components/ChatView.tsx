@@ -331,11 +331,21 @@ export function ChatView({
     return isUserOnline(presenceMap[otherUid]);
   };
 
+  const getRoomPeerDevice = (room: ChatRoom): 'mobile' | 'web' | undefined => {
+    const otherUid = getOtherUid(room);
+    if (!otherUid || !presenceMap) return undefined;
+    return presenceMap[otherUid]?.device;
+  };
+
   const getRoomPeerStatusText = (room: ChatRoom): string => {
     const otherUid = getOtherUid(room);
     if (!otherUid) return 'Pesan langsung privat';
     const pres = presenceMap?.[otherUid];
-    if (isUserOnline(pres)) return 'Aktif sekarang';
+    if (isUserOnline(pres)) {
+      if (pres?.device === 'mobile') return 'Aktif sekarang · HP';
+      if (pres?.device === 'web') return 'Aktif sekarang · Web';
+      return 'Aktif sekarang';
+    }
     if (pres?.lastSeenAt) return `Terakhir aktif ${formatRelativeTime(pres.lastSeenAt)}`;
     return 'Ketuk untuk lihat profil';
   };
@@ -952,6 +962,7 @@ export function ChatView({
                           role={member.role}
                           photoUrl={member.photoUrl}
                           isOnline={presenceMap ? isUserOnline(presenceMap[member.uid]) : undefined}
+                          onlineDevice={presenceMap ? presenceMap[member.uid]?.device : undefined}
                           className="w-8 h-8"
                         />
                         <div className="min-w-0">
@@ -1074,6 +1085,7 @@ export function ChatView({
                       photoUrl={chatAvatarPhoto(room)}
                       variant={room.type === 'group' ? 'pdti-gradient' : 'default'}
                       isOnline={room.type === 'dm' && presenceMap ? isRoomPeerOnline(room) : undefined}
+                      onlineDevice={room.type === 'dm' && presenceMap ? getRoomPeerDevice(room) : undefined}
                       className="w-10 h-10"
                     />
                     <div className="min-w-0 flex-1">
@@ -1185,6 +1197,7 @@ export function ChatView({
                         photoUrl={chatAvatarPhoto(activeChat)}
                         variant={activeChat.type === 'group' ? 'pdti-gradient' : 'default'}
                         isOnline={activeChat.type === 'dm' && presenceMap ? isRoomPeerOnline(activeChat) : undefined}
+                        onlineDevice={activeChat.type === 'dm' && presenceMap ? getRoomPeerDevice(activeChat) : undefined}
                         className={`w-9 h-9 shrink-0 ${clickable ? 'transition-opacity group-hover:opacity-85' : ''}`}
                       />
                     ) : null;

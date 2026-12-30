@@ -134,6 +134,7 @@ export interface ChatRoom {
 export interface UserPresence {
   uid: string;
   isOnline: boolean;
+  device?: 'mobile' | 'web';
   lastSeenAt?: Timestamp | null;
 }
 
@@ -222,6 +223,7 @@ export interface TimetableEntry {
   studyProgram?: string;
   batchYear?: string;
   classGroup?: string;
+  deliveryMode?: 'luring' | 'daring';
   isShared?: boolean;
 }
 
@@ -234,6 +236,7 @@ export interface SharedCourseSchedule {
   batchYear: string;
   classGroup: string;
   room: string;
+  deliveryMode?: 'luring' | 'daring';
   day: 'Senin' | 'Selasa' | 'Rabu' | 'Kamis' | 'Jumat' | 'Sabtu';
   startTime: string;
   endTime: string;

@@ -187,24 +187,9 @@
     transform: scale(0.98);
   }
   50% {
-    opacity: 0.8;
-    transform: scale(1.06);
+    opacity: 0.85;
+    transform: scale(1.07);
   }
-}
-
-.pdti-online-ring {
-  background: linear-gradient(135deg, #3e4095 0%, #673a94 50%, #c62c90 100%);
-  background-image: conic-gradient(
-    from 0deg,
-    #3e4095 0deg,
-    #673a94 110deg,
-    #c62c90 210deg,
-    #8b90f5 300deg,
-    #3e4095 360deg
-  );
-  will-change: transform;
-  -webkit-transform: translateZ(0);
-  animation: pdti-halo-spin 5.5s linear infinite;
 }
 
 .pdti-online-glow {
@@ -268,7 +253,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pdti-online-ring,
   .pdti-online-glow,
   .bell-alert-ring,
   .bell-alert-halo {

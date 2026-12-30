@@ -1,5 +1,11 @@
 import { ClosedGroupInfo, SharedCourseSchedule, UserProfile } from '../types';
-import { formatStudyProgramLabel, hasAdminAccess, isDevAccount } from './constants';
+import {
+  doesCourseMatchStudentClass,
+  formatClassGroupDisplay,
+  formatStudyProgramLabel,
+  hasAdminAccess,
+  isDevAccount,
+} from './constants';
 
 function slugToken(value: string, maxLen = 40): string {
   return value
@@ -50,10 +56,7 @@ export function isStudentInCourse(user: UserProfile, course: SharedCourseSchedul
     formatStudyProgramLabel(user.studyProgram).toLowerCase() ===
     formatStudyProgramLabel(course.studyProgram).toLowerCase();
   const sameBatch = (user.batchYear || '').trim() === (course.batchYear || '').trim();
-  const sameClass =
-    !course.classGroup ||
-    course.classGroup === 'Semua' ||
-    (user.classGroup || '').trim().toLowerCase() === course.classGroup.trim().toLowerCase();
+  const sameClass = doesCourseMatchStudentClass(course.classGroup, user.classGroup);
   return sameProdi && sameBatch && sameClass;
 }
 
@@ -76,10 +79,7 @@ export function getVisibleGroupMembers(
       formatStudyProgramLabel(u.studyProgram).toLowerCase() ===
       formatStudyProgramLabel(group.studyProgram).toLowerCase();
     const sameBatch = (u.batchYear || '').trim() === group.batchYear.trim();
-    const sameClass =
-      !group.classGroup ||
-      group.classGroup === 'Semua' ||
-      (u.classGroup || '').trim().toLowerCase() === group.classGroup.trim().toLowerCase();
+    const sameClass = doesCourseMatchStudentClass(group.classGroup, u.classGroup);
     return u.role === 'mahasiswa' && sameProdi && sameBatch && sameClass;
   });
 
@@ -156,7 +156,8 @@ export function computeUserClosedGroups(
       (currentUser.role === 'mahasiswa' && isStudentInCourse(currentUser, c));
     if (!canSee) continue;
     const prodi = formatStudyProgramLabel(c.studyProgram);
-    const classLabel = !c.classGroup || c.classGroup === 'Semua' ? 'Semua Kelas' : `Kelas ${c.classGroup}`;
+    const classDisplay = formatClassGroupDisplay(c.classGroup);
+    const classLabel = classDisplay === 'Semua Kelas' ? 'Semua Kelas' : `Kelas ${classDisplay}`;
     mkGroups.push({
       kind: 'mk',
       id: c.id,

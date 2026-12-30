@@ -18,7 +18,10 @@ import {
   ACCENT_SWATCHES,
   CLASS_GROUPS,
   CLASS_TIME_SLOTS,
+  doClassGroupsOverlap,
+  doesCourseMatchStudentClass,
   findSlotNumberByTime,
+  formatClassGroupValue,
   formatClassLabel,
   formatSlotRangeLabel,
   formatStudyProgramLabel,
@@ -26,6 +29,7 @@ import {
   isClassRepAccount,
   ISHOMA_BREAK_LABEL,
   makeSafeId,
+  parseClassGroups,
   STUDY_PROGRAMS,
   timesOverlap,
   WEEK_DAYS,
@@ -155,6 +159,7 @@ export function AcademicView({
   const [courseName, setCourseName] = useState('');
   const [lecturer, setLecturer] = useState('');
   const [room, setRoom] = useState('');
+  const [deliveryMode, setDeliveryMode] = useState<'luring' | 'daring'>('luring');
   const [day, setDay] = useState<TimetableEntry['day']>('Senin');
   const [selectedSlots, setSelectedSlots] = useState<number[]>([1, 2]);
   const [startTime, setStartTime] = useState(CLASS_TIME_SLOTS[0].start);
@@ -203,6 +208,7 @@ export function AcademicView({
     checkClassGroup: string,
     checkRoom: string,
     checkLecturer: string,
+    checkDeliveryMode: 'luring' | 'daring',
     ignoreId: string | null
   ): { course: SharedCourseSchedule; reasons: string[] } | null => {
     const cleanRoomLower = checkRoom.trim().toLowerCase();
@@ -217,10 +223,14 @@ export function AcademicView({
       const sameClass =
         c.studyProgram === checkProdi &&
         c.batchYear === checkBatch &&
-        (c.classGroup === 'Semua' || checkClassGroup === 'Semua' || c.classGroup === checkClassGroup);
+        doClassGroupsOverlap(c.classGroup, checkClassGroup);
       if (sameClass) reasons.push('Kelas bentrok');
 
-      const sameRoom = Boolean(cleanRoomLower && c.room.trim().toLowerCase() === cleanRoomLower);
+      const existingIsDaring = c.deliveryMode === 'daring';
+      const sameRoom =
+        checkDeliveryMode !== 'daring' &&
+        !existingIsDaring &&
+        Boolean(cleanRoomLower && c.room.trim().toLowerCase() === cleanRoomLower);
       if (sameRoom) reasons.push(`Ruang ${c.room} terpakai`);
 
       const sameLecturer = isDosen
@@ -243,7 +253,7 @@ export function AcademicView({
     const cg = isDosen ? targetClassGroup : currentUser.classGroup || 'A';
     const isFree = (slotNum: number) => {
       const s = CLASS_TIME_SLOTS[slotNum - 1];
-      return !getConflictForContext(targetDay, s.start, s.end, prodi, batch, cg, '', '', null);
+      return !getConflictForContext(targetDay, s.start, s.end, prodi, batch, cg, '', '', 'luring', null);
     };
     const segments = [
       [1, 2, 3, 4, 5, 6],
@@ -268,6 +278,7 @@ export function AcademicView({
     setCourseName('');
     setLecturer('');
     setRoom('');
+    setDeliveryMode('luring');
     setSelectedSlots(freeSlots);
     setStartTime(blocks[0]?.startTime || CLASS_TIME_SLOTS[0].start);
     setEndTime(blocks[blocks.length - 1]?.endTime || CLASS_TIME_SLOTS[0].end);
@@ -336,6 +347,7 @@ export function AcademicView({
     setEditingPersonalOnly(isClassRep && !item.isShared && !shared);
     setCourseName(shared?.courseName || item.courseName);
     setRoom(shared?.room ?? item.room);
+    setDeliveryMode(shared?.deliveryMode || item.deliveryMode || 'luring');
     setDay(shared?.day || item.day);
     setStartTime(nextStart);
     setEndTime(nextEnd);
@@ -445,6 +457,7 @@ export function AcademicView({
       effectiveTargetClassGroup,
       room,
       lecturer,
+      deliveryMode,
       editingCourseId
     );
   };
@@ -475,6 +488,7 @@ export function AcademicView({
     effectiveTargetClassGroup,
     room,
     lecturer,
+    deliveryMode,
     isDosen,
     currentUser.uid,
   ]);
@@ -496,6 +510,7 @@ export function AcademicView({
     effectiveTargetClassGroup,
     room,
     lecturer,
+    deliveryMode,
     isDosen,
     currentUser.uid,
   ]);
@@ -533,6 +548,7 @@ export function AcademicView({
         endTime,
         credits: cleanCredits,
         color,
+        ...(!isStaff ? { deliveryMode } : {}),
       };
       const next = (
         isEditing ? timetable.map((item) => (item.id === id ? entry : item)) : [...timetable, entry]
@@ -608,6 +624,7 @@ export function AcademicView({
             studyProgram: effectiveTargetProdi,
             batchYear: cleanBatch,
             classGroup: effectiveTargetClassGroup,
+            deliveryMode,
             isShared: true,
           });
         }
@@ -620,6 +637,7 @@ export function AcademicView({
             batchYear: cleanBatch,
             classGroup: effectiveTargetClassGroup,
             room: cleanRoom,
+            deliveryMode,
             day,
             startTime: block.startTime,
             endTime: block.endTime,
@@ -636,6 +654,7 @@ export function AcademicView({
             batchYear: cleanBatch,
             classGroup: effectiveTargetClassGroup,
             room: cleanRoom,
+            deliveryMode,
             day,
             startTime: block.startTime,
             endTime: block.endTime,
@@ -655,6 +674,7 @@ export function AcademicView({
           batchYear: cleanBatch,
           classGroup: effectiveTargetClassGroup,
           room: cleanRoom,
+          deliveryMode,
           day,
           startTime: block.startTime,
           endTime: block.endTime,
@@ -680,16 +700,24 @@ export function AcademicView({
         if (u.role !== 'mahasiswa' || u.verificationStatus !== 'verified') return false;
         if (u.studyProgram !== effectiveTargetProdi) return false;
         if (u.batchYear !== cleanBatch) return false;
-        if (effectiveTargetClassGroup === 'Semua') return true;
-        return !u.classGroup || u.classGroup === effectiveTargetClassGroup;
+        return doesCourseMatchStudentClass(effectiveTargetClassGroup, u.classGroup);
       });
       const combinedTimeLabel = blocksToSave
         .map((b) => `${b.label} (${b.startTime}–${b.endTime})`)
         .join(' & ');
+      const modeLabel = deliveryMode === 'daring' ? 'Daring' : 'Luring';
+      const roomNotifLabel =
+        deliveryMode === 'daring'
+          ? cleanRoom
+            ? `Daring (${cleanRoom})`
+            : 'Daring'
+          : cleanRoom
+          ? `${cleanRoom} · ${modeLabel}`
+          : modeLabel;
       const notifTitle = isEditing
         ? `Perubahan Jadwal: ${cleanName} (${cleanClassLabel})`
         : `Jadwal Baru: ${cleanName} (${cleanClassLabel})`;
-      const notifBody = `${day}, ${combinedTimeLabel}${cleanRoom ? ` · ${cleanRoom}` : ''} oleh ${
+      const notifBody = `${day}, ${combinedTimeLabel} · ${roomNotifLabel} oleh ${
         isClassRep ? `${currentUser.displayName} (Ketua Tingkat)` : currentUser.displayName
       }.`;
       if (matchingStudents.length > 0) {
@@ -716,7 +744,7 @@ export function AcademicView({
           day,
           startTime: blocksToSave[0].startTime,
           endTime: blocksToSave[blocksToSave.length - 1].endTime,
-          room: cleanRoom,
+          room: roomNotifLabel,
         }).catch(() => {});
       }
 
@@ -784,9 +812,7 @@ export function AcademicView({
         if (personalIds.has(c.id)) return false;
         if (c.studyProgram !== currentUser.studyProgram) return false;
         if (currentUser.batchYear && c.batchYear !== currentUser.batchYear) return false;
-        if (c.classGroup === 'Semua') return true;
-        if (!currentUser.classGroup) return true;
-        return c.classGroup === currentUser.classGroup;
+        return doesCourseMatchStudentClass(c.classGroup, currentUser.classGroup);
       })
       .map((c) => ({
         id: `shared_${c.id}`,
@@ -801,6 +827,7 @@ export function AcademicView({
         studyProgram: c.studyProgram,
         batchYear: c.batchYear,
         classGroup: c.classGroup,
+        deliveryMode: c.deliveryMode,
         isShared: true,
       }));
   }, [isStudent, sharedCourses, timetable, currentUser.studyProgram, currentUser.batchYear, currentUser.classGroup]);
@@ -1208,9 +1235,43 @@ export function AcademicView({
                     maxLength={40}
                     value={room}
                     onChange={(e) => setRoom(e.target.value)}
-                    placeholder="Ruang / Gedung (mis. R.204)"
+                    placeholder={
+                      deliveryMode === 'daring'
+                        ? 'Platform / link singkat (mis. Zoom / Meet)'
+                        : 'Ruang / Gedung (mis. R.204)'
+                    }
                     className="px-3 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
                   />
+                )}
+
+                {!isStaff && (
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#A4AAC2] mr-1">
+                      Metode:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMode('luring')}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                        deliveryMode === 'luring'
+                          ? 'bg-[#3E4095] dark:bg-[#673A94] border-[#3E4095] dark:border-[#673A94] text-white'
+                          : 'bg-[#F6F7FA] dark:bg-[#0F121D] border-[#DCE0EC] dark:border-[#2C3247] text-[#4F556D] dark:text-[#AEB4CC]'
+                      }`}
+                    >
+                      Luring (Tatap Muka)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMode('daring')}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                        deliveryMode === 'daring'
+                          ? 'bg-[#0284C7] border-[#0284C7] text-white'
+                          : 'bg-[#F6F7FA] dark:bg-[#0F121D] border-[#DCE0EC] dark:border-[#2C3247] text-[#4F556D] dark:text-[#AEB4CC]'
+                      }`}
+                    >
+                      Daring (Online)
+                    </button>
+                  </div>
                 )}
 
                 {isDosen && (
@@ -1227,42 +1288,66 @@ export function AcademicView({
                         options={STUDY_PROGRAMS.map((p) => ({ value: p, label: p }))}
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-semibold text-[#585E75] dark:text-[#A4AAC2]">
-                          Angkatan
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          maxLength={4}
-                          value={targetBatch}
-                          onChange={(e) => setTargetBatch(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                          placeholder="2024"
-                          className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-semibold text-[#585E75] dark:text-[#A4AAC2]">
-                          Kelas
-                        </label>
-                        <SelectDropdown
-                          value={targetClassGroup}
-                          onChange={setTargetClassGroup}
-                          size="sm"
-                          ariaLabel="Kelas"
-                          options={COURSE_CLASS_OPTIONS.map((g) => ({
-                            value: g,
-                            label: g === 'Semua' ? 'Semua Kelas' : `Kelas ${g}`,
-                          }))}
-                        />
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-[#585E75] dark:text-[#A4AAC2]">
+                        Angkatan
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={4}
+                        value={targetBatch}
+                        onChange={(e) => setTargetBatch(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                        placeholder="2024"
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-[#585E75] dark:text-[#A4AAC2]">
+                        Kelas (bisa pilih lebih dari satu untuk kelas gabungan, mis. A &amp; B)
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {COURSE_CLASS_OPTIONS.map((g) => {
+                          const selectedList = parseClassGroups(targetClassGroup);
+                          const isAll = targetClassGroup === 'Semua';
+                          const active = g === 'Semua' ? isAll : !isAll && selectedList.includes(g);
+                          return (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => {
+                                if (g === 'Semua') {
+                                  setTargetClassGroup('Semua');
+                                  return;
+                                }
+                                const base = isAll ? [] : selectedList;
+                                const next = base.includes(g)
+                                  ? base.filter((x) => x !== g)
+                                  : [...base, g];
+                                if (next.length === 0) return;
+                                const candidate = formatClassGroupValue(next);
+                                if (candidate.length <= 40) {
+                                  setTargetClassGroup(candidate);
+                                }
+                              }}
+                              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-[#3E4095] dark:bg-[#673A94] border-[#3E4095] dark:border-[#673A94] text-white'
+                                  : 'bg-[#F6F7FA] dark:bg-[#0F121D] border-[#DCE0EC] dark:border-[#2C3247] text-[#4F556D] dark:text-[#AEB4CC] hover:border-[#3E4095] dark:hover:border-[#673A94]'
+                              }`}
+                            >
+                              {g === 'Semua' ? 'Semua Kelas' : `Kelas ${g}`}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                     <div className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#673A94]/[0.06] dark:bg-[#673A94]/20 text-xs text-[#4B2770] dark:text-[#DEC5FB]">
                       Otomatis muncul di tab Akademik &amp; mengirim pemberitahuan ke mahasiswa{' '}
                       <span className="font-bold">
                         {formatClassLabel(targetProdi, targetClassGroup)} · Angkatan {targetBatch || '—'}
-                      </span>.
+                      </span>{' '}
+                      ({deliveryMode === 'daring' ? 'Daring' : 'Luring'}).
                     </div>
                   </>
                 )}
@@ -1272,7 +1357,8 @@ export function AcademicView({
                     Berlaku untuk seluruh kelas{' '}
                     <span className="font-bold">
                       {formatClassLabel(effectiveTargetProdi, effectiveTargetClassGroup)} · Angkatan {effectiveTargetBatch}
-                    </span>.
+                    </span>{' '}
+                    ({deliveryMode === 'daring' ? 'Daring' : 'Luring'}).
                   </div>
                 )}
 
@@ -1282,7 +1368,13 @@ export function AcademicView({
                     maxLength={40}
                     value={room}
                     onChange={(e) => setRoom(e.target.value)}
-                    placeholder={isStaff ? 'Lokasi / ruangan (mis. Ruang Rapat)' : 'Ruang / Gedung (mis. R.204)'}
+                    placeholder={
+                      isStaff
+                        ? 'Lokasi / ruangan (mis. Ruang Rapat)'
+                        : deliveryMode === 'daring'
+                        ? 'Platform / link singkat (mis. Zoom / Meet)'
+                        : 'Ruang / Gedung (mis. R.204)'
+                    }
                     className="px-3 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
                   />
                 )}
@@ -1579,8 +1671,17 @@ export function AcademicView({
                         {item.courseName}
                       </div>
                       <div className="text-xs text-[#585E75] dark:text-[#A4AAC2]">
-                        {[item.room, item.lecturer].filter(Boolean).join(' · ') ||
-                          (isStaff ? 'Lokasi belum diisi' : 'Ruang belum diisi')}
+                        {[
+                          !isStaff && item.deliveryMode === 'daring'
+                            ? 'Daring'
+                            : !isStaff && item.deliveryMode === 'luring'
+                            ? 'Luring'
+                            : '',
+                          item.room,
+                          item.lecturer,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || (isStaff ? 'Lokasi belum diisi' : 'Ruang belum diisi')}
                       </div>
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
@@ -1682,7 +1783,11 @@ export function AcademicView({
                             {item.courseName}
                           </div>
                           <div className="text-[11px] text-[#585E75] dark:text-[#A4AAC2] truncate">
-                            {item.room || (isStaff ? item.lecturer || 'Agenda' : `${item.credits} SKS`)}
+                            {!isStaff && item.deliveryMode === 'daring'
+                              ? item.room
+                                ? `Daring · ${item.room}`
+                                : 'Daring'
+                              : item.room || (isStaff ? item.lecturer || 'Agenda' : `${item.credits} SKS`)}
                           </div>
                         </div>
                       );

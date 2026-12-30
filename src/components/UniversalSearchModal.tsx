@@ -318,6 +318,7 @@ export function UniversalSearchModal({
                         role={u.role}
                         photoUrl={u.photoUrl}
                         isOnline={isUserOnline(presenceMap[u.uid])}
+                        onlineDevice={presenceMap[u.uid]?.device}
                         className="w-8 h-8"
                       />
                       <div className="min-w-0 flex-1">

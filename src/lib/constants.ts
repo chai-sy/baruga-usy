@@ -163,10 +163,57 @@ export function getShortProdiName(studyProgram: string): string {
   return normalized.replace(/^(D3|D4|S1|S2|S3)\s+/i, '').trim() || normalized;
 }
 
+export function parseClassGroups(value?: string | null): string[] {
+  const raw = (value || '').trim();
+  if (!raw || raw.toLowerCase() === 'semua') return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+export function formatClassGroupValue(groups: string[]): string {
+  const clean = Array.from(new Set(groups.map((g) => g.trim()).filter(Boolean)));
+  if (clean.length === 0 || clean.some((g) => g.toLowerCase() === 'semua')) return 'Semua';
+  return clean.join(',');
+}
+
+export function formatClassGroupDisplay(classGroup?: string | null): string {
+  const parts = parseClassGroups(classGroup);
+  if (parts.length === 0) return 'Semua Kelas';
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return `${parts[0]} & ${parts[1]}`;
+  return `${parts.slice(0, -1).join(', ')} & ${parts[parts.length - 1]}`;
+}
+
+export function doesCourseMatchStudentClass(
+  courseClassGroup?: string | null,
+  studentClassGroup?: string | null
+): boolean {
+  const courseGroups = parseClassGroups(courseClassGroup);
+  if (courseGroups.length === 0) return true;
+  if (!studentClassGroup || !studentClassGroup.trim()) return true;
+  const studentLower = studentClassGroup.trim().toLowerCase();
+  return courseGroups.some((g) => g.toLowerCase() === studentLower);
+}
+
+export function doClassGroupsOverlap(groupA?: string | null, groupB?: string | null): boolean {
+  const a = parseClassGroups(groupA);
+  const b = parseClassGroups(groupB);
+  if (a.length === 0 || b.length === 0) return true;
+  const setA = new Set(a.map((x) => x.toLowerCase()));
+  return b.some((x) => setA.has(x.toLowerCase()));
+}
+
 export function formatClassLabel(studyProgram: string, classGroup: string): string {
   const short = getShortProdiName(studyProgram);
-  if (!classGroup || classGroup === 'Semua') return `${short} (Semua Kelas)`;
-  return `${short} ${classGroup}`;
+  const parts = parseClassGroups(classGroup);
+  if (parts.length === 0) return `${short} (Semua Kelas)`;
+  return `${short} ${formatClassGroupDisplay(classGroup)}`;
 }
 
 export function getSafeHostname(url: string): string {
@@ -606,4 +653,21 @@ export function isUserOnline(
       : 0;
   if (!lastMs) return false;
   return nowMs - lastMs <= ONLINE_WINDOW_MS;
+}
+
+export function detectClientDevice(): 'mobile' | 'web' {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'web';
+  const ua = navigator.userAgent || '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return 'mobile';
+  try {
+    if (window.matchMedia('(display-mode: standalone)').matches && window.innerWidth <= 900) {
+      return 'mobile';
+    }
+    if (window.matchMedia('(pointer: coarse)').matches && window.innerWidth <= 900) {
+      return 'mobile';
+    }
+  } catch {
+    // ignore matchMedia errors
+  }
+  return 'web';
 }

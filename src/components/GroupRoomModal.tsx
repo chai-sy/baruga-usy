@@ -365,6 +365,7 @@ export function GroupRoomModal({
                     role={m.role}
                     photoUrl={m.photoUrl}
                     isOnline={isUserOnline(presenceMap[m.uid])}
+                    onlineDevice={presenceMap[m.uid]?.device}
                     className="w-9 h-9"
                   />
                   <div className="min-w-0 flex-1">

@@ -50,7 +50,9 @@ import {
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
   ADMIN_EMAIL,
+  detectClientDevice,
   DEV_DISPLAY_NAME,
+  doesCourseMatchStudentClass,
   formatClassLabel,
   hasAdminAccess,
   hasPageManagers,
@@ -918,11 +920,13 @@ export default function App() {
       return;
     }
     lastPresenceWriteRef.current = { uid, online, at: now };
+    const device = detectClientDevice();
     setPresenceMap((cur) => ({
       ...cur,
       [uid]: {
         uid,
         isOnline: online,
+        device,
         lastSeenAt: { toMillis: () => now } as UserPresence['lastSeenAt'],
       },
     }));
@@ -930,6 +934,7 @@ export default function App() {
       await setDoc(doc(db, 'presence', uid), {
         uid,
         isOnline: online,
+        device,
         lastSeenAt: serverTimestamp(),
       });
     } catch (err) {
@@ -1246,18 +1251,19 @@ export default function App() {
                   !c.batchYear ||
                   c.batchYear === 'Semua' ||
                   (profile.batchYear || '').trim() === c.batchYear.trim();
-                const sameClass =
-                  !c.classGroup ||
-                  c.classGroup === 'Semua' ||
-                  !profile.classGroup ||
-                  c.classGroup.trim().toLowerCase() === profile.classGroup.trim().toLowerCase();
+                const sameClass = doesCourseMatchStudentClass(c.classGroup, profile.classGroup);
                 return sameProdi && sameBatch && sameClass;
               })
               .map((c) => ({
                 id: `shared_${c.id}`,
                 courseName: c.courseName,
                 lecturer: c.lecturerName,
-                room: c.room || 'Ruang belum diatur',
+                room:
+                  c.deliveryMode === 'daring'
+                    ? c.room
+                      ? `Daring · ${c.room}`
+                      : 'Daring'
+                    : c.room || 'Ruang belum diatur',
                 day: c.day,
                 startTime: c.startTime,
                 endTime: c.endTime,
@@ -1266,6 +1272,7 @@ export default function App() {
                 studyProgram: c.studyProgram,
                 batchYear: c.batchYear,
                 classGroup: c.classGroup,
+                deliveryMode: c.deliveryMode,
                 isShared: true,
               }))
           : [];
@@ -2218,6 +2225,7 @@ export default function App() {
                 photoUrl={profile.photoUrl}
                 variant="pdti-gradient"
                 isOnline={showOnlineOn && isUserOnline(presenceMap[profile.uid])}
+                onlineDevice={presenceMap[profile.uid]?.device}
                 className="w-9 h-9"
               />
               <div className="min-w-0">
