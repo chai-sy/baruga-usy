@@ -1753,11 +1753,28 @@ export default function App() {
     }
   };
 
+  const updateUsersWithCache = useCallback(
+    (updater: (prev: UserProfile[]) => UserProfile[]) => {
+      setUsers((prev) => {
+        const next = updater(prev);
+        if (profile?.uid && prev.length > 0) {
+          writeWorkspaceCache('users', profile.uid, hasAdminAccess(profile), next);
+        }
+        return next;
+      });
+    },
+    [profile]
+  );
+
   const handleStartDmFromAnywhere = async (targetUid: string, targetName: string) => {
     if (!profile || targetUid === profile.uid) return;
     const dmId = makeDmChatId(profile.uid, targetUid);
     const existing = chats.find((c) => c.id === dmId);
     if (!existing) {
+      const targetUser = users.find((u) => u.uid === targetUid);
+      if (targetUid.startsWith('pre_') || targetUser?.claimStatus === 'unclaimed') {
+        return;
+      }
       try {
         const data = {
           type: 'dm' as const,
@@ -1811,16 +1828,25 @@ export default function App() {
     const found = users.find((u) => u.uid === viewedMember.uid);
     if (found) return found;
     const samplePost = posts.find((p) => p.authorId === viewedMember.uid);
+    const isLegacyPreset = viewedMember.uid.startsWith('pre_');
+    const inferredRole: UserProfile['role'] = samplePost?.authorRole
+      ? samplePost.authorRole
+      : viewedMember.uid.startsWith('pre_staf_')
+      ? 'staf'
+      : isLegacyPreset
+      ? 'dosen'
+      : 'mahasiswa';
     return {
       uid: viewedMember.uid,
       displayName: viewedMember.fallbackName || samplePost?.authorName || 'Civitas USY',
-      role: samplePost?.authorRole || 'mahasiswa',
+      role: inferredRole,
       faculty: samplePost?.authorFaculty || '',
       studyProgram: samplePost?.authorStudyProgram || '',
       nimNidn: '',
       batchYear: '',
       bio: '',
       verificationStatus: 'verified',
+      ...(isLegacyPreset ? { claimStatus: 'unclaimed' as const } : {}),
     } as UserProfile;
   }, [viewedMember, users, posts]);
 
@@ -2660,7 +2686,7 @@ export default function App() {
                   }
                   onOpenProfile={handleOpenProfile}
                   onMemberLoaded={(member) =>
-                    setUsers((prev) =>
+                    updateUsersWithCache((prev) =>
                       prev.some((u) => u.uid === member.uid)
                         ? prev.map((u) => (u.uid === member.uid ? { ...u, ...member } : u))
                         : [member, ...prev]
@@ -2702,16 +2728,24 @@ export default function App() {
                     setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)))
                   }
                   onProfileUpdated={(patch) => setProfile((prev) => (prev ? { ...prev, ...patch } : prev))}
-                  onUserCreated={(newUser) => setUsers((prev) => [newUser, ...prev])}
-                  onUserDeleted={(uid) => setUsers((prev) => prev.filter((u) => u.uid !== uid))}
+                  onUserCreated={(newUser) =>
+                    updateUsersWithCache((prev) =>
+                      prev.some((u) => u.uid === newUser.uid) ? prev : [newUser, ...prev]
+                    )
+                  }
+                  onUserDeleted={(uid) =>
+                    updateUsersWithCache((prev) => prev.filter((u) => u.uid !== uid))
+                  }
                   onUserReset={(uid, restoredPreset) =>
-                    setUsers((prev) => {
+                    updateUsersWithCache((prev) => {
                       const next = prev.filter((u) => u.uid !== uid);
                       return restoredPreset ? [restoredPreset, ...next] : next;
                     })
                   }
                   onUserModerated={(uid, patch) =>
-                    setUsers((prev) => prev.map((u) => (u.uid === uid ? { ...u, ...patch } : u)))
+                    updateUsersWithCache((prev) =>
+                      prev.map((u) => (u.uid === uid ? { ...u, ...patch } : u))
+                    )
                   }
                   onPageCreated={(newPage) =>
                     setPages((prev) => (prev.some((pg) => pg.id === newPage.id) ? prev : [newPage, ...prev]))

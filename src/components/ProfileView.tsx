@@ -1150,9 +1150,27 @@ export function ProfileView({
 
   const handleVerifyUser = async (user: UserProfile, status: 'verified' | 'rejected') => {
     try {
-      const claimSource = user.claimedProfileId
-        ? allUsers.find((u) => u.uid === user.claimedProfileId && u.claimStatus === 'unclaimed')
+      const hadPreClaim =
+        (user.role === 'dosen' || user.role === 'staf') &&
+        Boolean(user.claimedProfileId && user.claimedProfileId.startsWith('pre_'));
+
+      let claimSource = user.claimedProfileId
+        ? allUsers.find((u) => u.uid === user.claimedProfileId && u.claimStatus === 'unclaimed') || null
         : null;
+
+      if (status === 'verified' && !claimSource && hadPreClaim && user.claimedProfileId) {
+        try {
+          const sourceSnap = await getDoc(doc(db, 'users', user.claimedProfileId));
+          if (sourceSnap.exists()) {
+            const sourceData = sourceSnap.data() as UserProfile;
+            if (sourceData.claimStatus === 'unclaimed') {
+              claimSource = sourceData;
+            }
+          }
+        } catch {
+          // fall through to standard verify update if preset already deleted or unreadable
+        }
+      }
 
       if (status === 'verified' && claimSource) {
         const batch = writeBatch(db);
@@ -1196,6 +1214,9 @@ export function ProfileView({
         verificationStatus: status,
         verifiedBy: currentUser.uid,
         rejectionReason: status === 'rejected' ? 'Data belum sesuai Pangkalan Data USY.' : '',
+        ...(status === 'verified' && hadPreClaim
+          ? { claimStatus: 'claimed' as const, claimedProfileId: '' }
+          : {}),
         updatedAt: serverTimestamp(),
       };
       await updateDoc(doc(db, 'users', user.uid), patch);
@@ -1203,6 +1224,9 @@ export function ProfileView({
         verificationStatus: status,
         verifiedBy: currentUser.uid,
         rejectionReason: patch.rejectionReason,
+        ...(status === 'verified' && hadPreClaim
+          ? { claimStatus: 'claimed' as const, claimedProfileId: '' }
+          : {}),
       });
       dispatchNotifications({
         recipientIds: [user.uid],
@@ -1438,14 +1462,16 @@ export function ProfileView({
                       Hapus
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onStartDm(activeProfile.uid, displayName)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold hover:opacity-95 cursor-pointer"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    Kirim Pesan
-                  </button>
+                  {activeProfile.claimStatus !== 'unclaimed' && !activeProfile.uid.startsWith('pre_') && (
+                    <button
+                      type="button"
+                      onClick={() => onStartDm(activeProfile.uid, displayName)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold hover:opacity-95 cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      Kirim Pesan
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -3074,7 +3100,9 @@ export function ProfileView({
                         Edit
                       </button>
                     )}
-                    {member.uid !== currentUser.uid && (
+                    {member.uid !== currentUser.uid &&
+                      member.claimStatus !== 'unclaimed' &&
+                      !member.uid.startsWith('pre_') && (
                       <button
                         type="button"
                         onClick={() => onStartDm(member.uid, memberName)}

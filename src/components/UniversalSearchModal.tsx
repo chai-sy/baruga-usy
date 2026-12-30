@@ -329,6 +329,7 @@ export function UniversalSearchModal({
                           {id.secondary ? `${id.primary} · ${id.secondary}` : id.primary}
                           {u.role === 'mahasiswa' && u.batchYear ? ` · ${u.batchYear}` : ''}
                           {u.role === 'mahasiswa' && u.classGroup ? ` ${u.classGroup}` : ''}
+                          {u.claimStatus === 'unclaimed' ? ' · Belum diklaim' : ''}
                         </div>
                       </div>
                     </button>

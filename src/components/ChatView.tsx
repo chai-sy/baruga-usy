@@ -296,6 +296,8 @@ export function ChatView({
         (m) =>
           m.uid !== currentUser.uid &&
           m.verificationStatus === 'verified' &&
+          m.claimStatus !== 'unclaimed' &&
+          !m.uid.startsWith('pre_') &&
           (!memberSearch.trim() ||
             `${m.displayName} ${m.studyProgram} ${m.role}`
               .toLowerCase()
@@ -340,6 +342,12 @@ export function ChatView({
   const getRoomPeerStatusText = (room: ChatRoom): string => {
     const otherUid = getOtherUid(room);
     if (!otherUid) return 'Pesan langsung privat';
+    if (otherUid.startsWith('pre_')) {
+      const peer = members.find((m) => m.uid === otherUid);
+      return peer?.claimStatus === 'unclaimed'
+        ? 'Belum diklaim pemilik akun'
+        : 'Profil lama (sudah digabung)';
+    }
     const pres = presenceMap?.[otherUid];
     if (isUserOnline(pres)) {
       if (pres?.device === 'mobile') return 'Aktif sekarang · HP';
@@ -425,6 +433,10 @@ export function ChatView({
       }
       setShowNewModal(null);
       onSelectChat(dmId);
+      return;
+    }
+    if (target.claimStatus === 'unclaimed' || target.uid.startsWith('pre_')) {
+      setChatError('Profil ini belum diklaim pemilik akun.');
       return;
     }
     setCreatingRoom(true);
