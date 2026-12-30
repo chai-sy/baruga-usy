@@ -19,6 +19,61 @@ export const REACTION_EMOJIS: ReactionEmoji[] = ['👍', '❤️', '😂', '😮
 
 export const CLASS_GROUPS = ['A', 'B', 'C', 'D', 'E', 'Reguler', 'Kelas Kerja'] as const;
 
+export interface ClassTimeSlot {
+  slot: number;
+  label: string;
+  start: string;
+  end: string;
+}
+
+/** 10 standardized 50-min class periods with a 30-min ISHOMA break (13:00–13:30) after Jam ke-6. */
+export const CLASS_TIME_SLOTS: ClassTimeSlot[] = [
+  { slot: 1, label: 'Jam ke-1', start: '08:00', end: '08:50' },
+  { slot: 2, label: 'Jam ke-2', start: '08:50', end: '09:40' },
+  { slot: 3, label: 'Jam ke-3', start: '09:40', end: '10:30' },
+  { slot: 4, label: 'Jam ke-4', start: '10:30', end: '11:20' },
+  { slot: 5, label: 'Jam ke-5', start: '11:20', end: '12:10' },
+  { slot: 6, label: 'Jam ke-6', start: '12:10', end: '13:00' },
+  // Jeda ISHOMA: 13:00 – 13:30
+  { slot: 7, label: 'Jam ke-7', start: '13:30', end: '14:20' },
+  { slot: 8, label: 'Jam ke-8', start: '14:20', end: '15:10' },
+  { slot: 9, label: 'Jam ke-9', start: '15:10', end: '16:00' },
+  { slot: 10, label: 'Jam ke-10', start: '16:00', end: '16:50' },
+];
+
+export const ISHOMA_BREAK_LABEL = 'Jeda ISHOMA (13:00–13:30)';
+
+export function timeToMinutes(hhmm: string): number {
+  const [h, m] = (hhmm || '').split(':').map((n) => Number(n));
+  if (Number.isNaN(h) || Number.isNaN(m)) return -1;
+  return h * 60 + m;
+}
+
+export function timesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  const as = timeToMinutes(aStart);
+  const ae = timeToMinutes(aEnd);
+  const bs = timeToMinutes(bStart);
+  const be = timeToMinutes(bEnd);
+  if (as < 0 || ae < 0 || bs < 0 || be < 0 || ae <= as || be <= bs) return false;
+  return as < be && bs < ae;
+}
+
+export function findSlotNumberByTime(time: string, edge: 'start' | 'end'): number | null {
+  const found = CLASS_TIME_SLOTS.find((s) => (edge === 'start' ? s.start === time : s.end === time));
+  return found ? found.slot : null;
+}
+
+export function formatSlotRangeLabel(startTime: string, endTime: string): string {
+  const s = findSlotNumberByTime(startTime, 'start');
+  const e = findSlotNumberByTime(endTime, 'end');
+  if (!s || !e || e < s) return '';
+  return s === e ? `Jam ${s}` : `Jam ${s}–${e}`;
+}
+
+export function isClassRepAccount(profile?: { role?: string; isClassRep?: boolean } | null): boolean {
+  return Boolean(profile && profile.role === 'mahasiswa' && profile.isClassRep === true);
+}
+
 export const STUDENT_BATCH_YEARS = [
   '2021',
   '2022',

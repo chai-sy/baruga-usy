@@ -15,6 +15,7 @@
         "nimNidn": { "type": "string", "minLength": 3, "maxLength": 32 },
         "batchYear": { "type": "string", "maxLength": 10 },
         "classGroup": { "type": "string", "maxLength": 20 },
+        "isClassRep": { "type": "boolean", "description": "Optional flag set exclusively by dev-01 granting a mahasiswa permission to manage shared class schedules for their own class (Prodi + Angkatan + Kelas)" },
         "bio": { "type": "string", "maxLength": 280 },
         "photoUrl": { "type": "string", "maxLength": 35000 },
         "bannerUrl": { "type": "string", "maxLength": 150000, "description": "Optional profile banner/cover image URL or compressed JPEG/PNG/WebP data URL" },

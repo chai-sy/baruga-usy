@@ -46,6 +46,7 @@ import {
   formatStudyProgramLabel,
   hasAdminAccess,
   HERO_CAMPUS_PHOTO,
+  isClassRepAccount,
   isDevAccount,
   makeInviteToken,
   makeNimRegistryKey,
@@ -225,6 +226,8 @@ export function ProfileView({
     activeProfile.verificationStatus || 'verified'
   );
   const [editIsAdmin, setEditIsAdmin] = useState(Boolean(activeProfile.isAdmin));
+  const canAssignClassRep = isDevAccount(currentUser);
+  const [editIsClassRep, setEditIsClassRep] = useState(Boolean(activeProfile.isClassRep));
   const [editSaving, setEditSaving] = useState(false);
   const [editMsg, setEditMsg] = useState('');
 
@@ -248,6 +251,7 @@ export function ProfileView({
     setEditBio(activeProfile.bio || '');
     setEditStatus(activeProfile.verificationStatus || 'verified');
     setEditIsAdmin(Boolean(activeProfile.isAdmin));
+    setEditIsClassRep(Boolean(activeProfile.isClassRep));
     setEditMsg('');
     setShowAdminEdit(true);
   };
@@ -281,6 +285,8 @@ export function ProfileView({
 
     setEditSaving(true);
     try {
+      const nextIsClassRep = editRole === 'mahasiswa' ? editIsClassRep : false;
+      const shouldWriteClassRep = canAssignClassRep && nextIsClassRep !== Boolean(activeProfile.isClassRep);
       const patch: Omit<Partial<UserProfile>, 'updatedAt'> & {
         updatedAt: ReturnType<typeof serverTimestamp>;
       } = {
@@ -294,6 +300,7 @@ export function ProfileView({
         bio: cleanBio,
         verificationStatus: editStatus,
         ...(activeProfile.claimStatus !== 'unclaimed' ? { isAdmin: editIsAdmin } : {}),
+        ...(shouldWriteClassRep ? { isClassRep: nextIsClassRep } : {}),
         updatedAt: serverTimestamp(),
       };
 
@@ -309,6 +316,7 @@ export function ProfileView({
         bio: cleanBio,
         verificationStatus: editStatus,
         ...(activeProfile.claimStatus !== 'unclaimed' ? { isAdmin: editIsAdmin } : {}),
+        ...(shouldWriteClassRep ? { isClassRep: nextIsClassRep } : {}),
       };
       onUserModerated(activeProfile.uid, localPatch);
 
@@ -325,6 +333,9 @@ export function ProfileView({
         }
         if (Boolean(editIsAdmin) !== Boolean(activeProfile.isAdmin)) {
           changes.push(editIsAdmin ? 'Akses Admin Panel diaktifkan' : 'Akses Admin Panel dinonaktifkan');
+        }
+        if (shouldWriteClassRep) {
+          changes.push(nextIsClassRep ? 'Ditetapkan sebagai Ketua Tingkat' : 'Status Ketua Tingkat dicabut');
         }
         if (cleanName !== activeProfile.displayName) {
           changes.push(`Nama sekarang ${cleanName}`);
@@ -1761,6 +1772,17 @@ export function ProfileView({
                       options={CLASS_GROUPS.map((g) => ({ value: g, label: `Kelas ${g}` }))}
                     />
                   </label>
+                  {canAssignClassRep && (
+                    <label className="sm:col-span-2 flex items-center gap-2 text-xs font-medium text-[#4F556D] dark:text-[#AEB4CC] pt-0.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editIsClassRep}
+                        onChange={(e) => setEditIsClassRep(e.target.checked)}
+                        className="rounded border-[#DCE0EC] text-[#3E4095] focus:ring-[#3E4095]"
+                      />
+                      Atur sebagai Ketua Tingkat (bisa kelola jadwal kelasnya sendiri)
+                    </label>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-2.5">
@@ -1911,10 +1933,14 @@ export function ProfileView({
                     ? ` · Kelas ${activeProfile.classGroup}`
                     : ''}
                 </div>
-                {(activeProfile.staffUnit || hasAdminAccess(activeProfile) || activeProfile.claimStatus === 'unclaimed') && (
+                {(activeProfile.staffUnit ||
+                  isClassRepAccount(activeProfile) ||
+                  hasAdminAccess(activeProfile) ||
+                  activeProfile.claimStatus === 'unclaimed') && (
                   <div className="text-xs font-medium text-[#673A94] dark:text-[#CFA6F7]">
                     {[
                       activeProfile.staffUnit?.trim(),
+                      isClassRepAccount(activeProfile) ? 'Ketua Tingkat' : '',
                       hasAdminAccess(activeProfile) ? 'Admin Panel' : '',
                       activeProfile.claimStatus === 'unclaimed' ? 'Belum diklaim pemilik akun' : '',
                     ]
@@ -1922,7 +1948,7 @@ export function ProfileView({
                       .join(' · ')}
                   </div>
                 )}
-                {isSelf && activeProfile.role === 'mahasiswa' && (
+                {isSelf && activeProfile.role === 'mahasiswa' && !isClassRepAccount(activeProfile) && (
                   <div className="pt-1.5 flex items-center gap-2 max-w-[220px]">
                     <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#9AA1BA] shrink-0">
                       Kelas Anda:

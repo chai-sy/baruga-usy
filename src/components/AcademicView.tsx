@@ -1,15 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { BarChart3, BellRing, CalendarDays, Calculator, Lock, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  BarChart3,
+  BellRing,
+  CalendarDays,
+  Calculator,
+  Lock,
+  Pencil,
+  Plus,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   ACCENT_SWATCHES,
   CLASS_GROUPS,
+  CLASS_TIME_SLOTS,
+  findSlotNumberByTime,
   formatClassLabel,
+  formatSlotRangeLabel,
   formatStudyProgramLabel,
   GRADE_POINTS,
+  isClassRepAccount,
+  ISHOMA_BREAK_LABEL,
   makeSafeId,
   STUDY_PROGRAMS,
+  timesOverlap,
   WEEK_DAYS,
 } from '../lib/constants';
 import { dispatchNotifications } from '../lib/notifications';
@@ -46,6 +64,50 @@ const ACCENT_KEYS: PageAccent[] = ['indigo', 'violet', 'magenta', 'emerald', 'am
 const GRADE_KEYS = Object.keys(GRADE_POINTS) as GpaCourseEntry['grade'][];
 const COURSE_CLASS_OPTIONS = [...CLASS_GROUPS, 'Semua'];
 
+interface SlotBlock {
+  startSlot: number;
+  endSlot: number;
+  startTime: string;
+  endTime: string;
+  slotCount: number;
+  label: string;
+}
+
+function groupContiguousSlots(slots: number[]): SlotBlock[] {
+  const sorted = Array.from(new Set(slots))
+    .filter((n) => n >= 1 && n <= CLASS_TIME_SLOTS.length)
+    .sort((a, b) => a - b);
+  if (sorted.length === 0) return [];
+  const blocks: SlotBlock[] = [];
+  let start = sorted[0];
+  let end = sorted[0];
+  const pushBlock = (s: number, e: number) => {
+    const sObj = CLASS_TIME_SLOTS[s - 1];
+    const eObj = CLASS_TIME_SLOTS[e - 1];
+    blocks.push({
+      startSlot: s,
+      endSlot: e,
+      startTime: sObj.start,
+      endTime: eObj.end,
+      slotCount: e - s + 1,
+      label: s === e ? `Jam ${s}` : `Jam ${s}–${e}`,
+    });
+  };
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    // Respect ISHOMA break between Jam ke-6 (13:00) and Jam ke-7 (13:30)
+    if (cur === end + 1 && cur !== 7) {
+      end = cur;
+    } else {
+      pushBlock(start, end);
+      start = cur;
+      end = cur;
+    }
+  }
+  pushBlock(start, end);
+  return blocks;
+}
+
 export function AcademicView({
   currentUser,
   sharedCourses,
@@ -59,6 +121,26 @@ export function AcademicView({
   const isDosen = currentUser.role === 'dosen';
   const isStaff = currentUser.role === 'staf' || currentUser.role === 'admin';
   const isStudent = !isDosen && !isStaff;
+  const isClassRep = isClassRepAccount(currentUser);
+
+  const getRawCourseId = (id: string) => (id.startsWith('shared_') ? id.slice(7) : id);
+  const canClassRepManageCourse = (c: {
+    studyProgram?: string;
+    batchYear?: string;
+    classGroup?: string;
+  }) =>
+    Boolean(
+      isClassRep &&
+        currentUser.classGroup &&
+        c.studyProgram === currentUser.studyProgram &&
+        c.batchYear === currentUser.batchYear &&
+        c.classGroup === currentUser.classGroup
+    );
+  const canEditTimetableItem = (item: TimetableEntry) => {
+    if (!item.isShared) return true;
+    if (isDosen) return true;
+    return canClassRepManageCourse(item);
+  };
 
   const [subTab, setSubTab] = useState<'jadwal' | 'ipk' | 'beban'>('jadwal');
   const [selectedDay, setSelectedDay] = useState<TimetableEntry['day']>('Senin');
@@ -74,8 +156,9 @@ export function AcademicView({
   const [lecturer, setLecturer] = useState('');
   const [room, setRoom] = useState('');
   const [day, setDay] = useState<TimetableEntry['day']>('Senin');
-  const [startTime, setStartTime] = useState('08:00');
-  const [endTime, setEndTime] = useState('09:40');
+  const [selectedSlots, setSelectedSlots] = useState<number[]>([1, 2]);
+  const [startTime, setStartTime] = useState(CLASS_TIME_SLOTS[0].start);
+  const [endTime, setEndTime] = useState(CLASS_TIME_SLOTS[1].end);
   const [credits, setCredits] = useState(2);
   const [color, setColor] = useState<PageAccent>('indigo');
   const [targetProdi, setTargetProdi] = useState<string>(
@@ -86,6 +169,8 @@ export function AcademicView({
   const [targetBatch, setTargetBatch] = useState<string>(String(new Date().getFullYear()));
   const [targetClassGroup, setTargetClassGroup] = useState<string>('A');
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  const [editingPersonalOnly, setEditingPersonalOnly] = useState(false);
+  const [formError, setFormError] = useState('');
   const [scheduleNotice, setScheduleNotice] = useState('');
   const [updatingClassGroup, setUpdatingClassGroup] = useState(false);
   const [pushEnabledHere, setPushEnabledHere] = useState(() =>
@@ -109,29 +194,160 @@ export function AcademicView({
     }
   };
 
-  const resetClassForm = () => {
+  const getConflictForContext = (
+    checkDay: TimetableEntry['day'],
+    checkStart: string,
+    checkEnd: string,
+    checkProdi: string,
+    checkBatch: string,
+    checkClassGroup: string,
+    checkRoom: string,
+    checkLecturer: string,
+    ignoreId: string | null
+  ): { course: SharedCourseSchedule; reasons: string[] } | null => {
+    const cleanRoomLower = checkRoom.trim().toLowerCase();
+    const cleanLecturerLower = checkLecturer.trim().toLowerCase();
+
+    for (const c of sharedCourses) {
+      if (ignoreId && c.id === ignoreId) continue;
+      if (c.day !== checkDay) continue;
+      if (!timesOverlap(checkStart, checkEnd, c.startTime, c.endTime)) continue;
+
+      const reasons: string[] = [];
+      const sameClass =
+        c.studyProgram === checkProdi &&
+        c.batchYear === checkBatch &&
+        (c.classGroup === 'Semua' || checkClassGroup === 'Semua' || c.classGroup === checkClassGroup);
+      if (sameClass) reasons.push('Kelas bentrok');
+
+      const sameRoom = Boolean(cleanRoomLower && c.room.trim().toLowerCase() === cleanRoomLower);
+      if (sameRoom) reasons.push(`Ruang ${c.room} terpakai`);
+
+      const sameLecturer = isDosen
+        ? c.lecturerId === currentUser.uid
+        : Boolean(cleanLecturerLower && c.lecturerName.trim().toLowerCase() === cleanLecturerLower);
+      if (sameLecturer) reasons.push('Dosen sedang mengajar');
+
+      if (reasons.length > 0) {
+        return { course: c, reasons };
+      }
+    }
+    return null;
+  };
+
+  const pickDefaultFreeSlots = (targetDay: TimetableEntry['day']): number[] => {
+    const prodi = isDosen ? targetProdi : currentUser.studyProgram;
+    const batch = isDosen
+      ? targetBatch.trim().replace(/\D/g, '').slice(0, 4) || String(new Date().getFullYear())
+      : currentUser.batchYear || String(new Date().getFullYear());
+    const cg = isDosen ? targetClassGroup : currentUser.classGroup || 'A';
+    const isFree = (slotNum: number) => {
+      const s = CLASS_TIME_SLOTS[slotNum - 1];
+      return !getConflictForContext(targetDay, s.start, s.end, prodi, batch, cg, '', '', null);
+    };
+    const segments = [
+      [1, 2, 3, 4, 5, 6],
+      [7, 8, 9, 10],
+    ];
+    for (const seg of segments) {
+      for (let i = 0; i < seg.length - 1; i++) {
+        if (isFree(seg[i]) && isFree(seg[i + 1])) return [seg[i], seg[i + 1]];
+      }
+    }
+    const single = CLASS_TIME_SLOTS.find((s) => isFree(s.slot));
+    return single ? [single.slot] : [];
+  };
+
+  const resetClassForm = (preferredDay?: TimetableEntry['day']) => {
+    const nextDay = preferredDay || day;
+    const freeSlots = isDosen || isClassRep ? pickDefaultFreeSlots(nextDay) : [1, 2];
+    const blocks = groupContiguousSlots(freeSlots);
     setEditingCourseId(null);
+    setEditingPersonalOnly(false);
+    setFormError('');
     setCourseName('');
     setLecturer('');
     setRoom('');
-    setCredits(2);
+    setSelectedSlots(freeSlots);
+    setStartTime(blocks[0]?.startTime || CLASS_TIME_SLOTS[0].start);
+    setEndTime(blocks[blocks.length - 1]?.endTime || CLASS_TIME_SLOTS[0].end);
+    setCredits(Math.max(1, freeSlots.length));
     setColor('indigo');
   };
 
+  const handleToggleSlot = (slotNum: number) => {
+    setFormError('');
+    setSelectedSlots((prev) => {
+      let next: number[];
+      if (editingCourseId) {
+        // Editing a single existing session: keep selection contiguous (respecting ISHOMA split)
+        if (prev.includes(slotNum)) {
+          next = prev.length === 1 ? prev : prev.filter((n) => n !== slotNum);
+          // If removing a middle slot breaks contiguity, keep the larger half nearest the start
+          if (groupContiguousSlots(next).length > 1) {
+            next = groupContiguousSlots(next)[0]
+              ? Array.from(
+                  { length: groupContiguousSlots(next)[0].endSlot - groupContiguousSlots(next)[0].startSlot + 1 },
+                  (_, idx) => groupContiguousSlots(next)[0].startSlot + idx
+                )
+              : [slotNum];
+          }
+        } else if (prev.length === 0) {
+          next = [slotNum];
+        } else {
+          const min = Math.min(...prev);
+          const max = Math.max(...prev);
+          const isAdjLow = slotNum === min - 1 && min !== 7;
+          const isAdjHigh = slotNum === max + 1 && slotNum !== 7;
+          next = isAdjLow || isAdjHigh ? [...prev, slotNum].sort((a, b) => a - b) : [slotNum];
+        }
+      } else {
+        // Creating: freely pick any combination of slots (e.g. Jam ke-1 AND Jam ke-6 on Monday)
+        next = prev.includes(slotNum)
+          ? prev.filter((n) => n !== slotNum)
+          : [...prev, slotNum].sort((a, b) => a - b);
+      }
+      const blocks = groupContiguousSlots(next);
+      if (blocks.length > 0) {
+        setStartTime(blocks[0].startTime);
+        setEndTime(blocks[blocks.length - 1].endTime);
+        setCredits(Math.max(1, Math.min(8, next.length)));
+      }
+      return next;
+    });
+  };
+
   const startEditClass = (item: TimetableEntry) => {
-    const shared = sharedCourses.find((c) => c.id === item.id);
-    setEditingCourseId(item.id);
+    if (item.isShared && !canEditTimetableItem(item)) return;
+    const rawId = getRawCourseId(item.id);
+    const shared = sharedCourses.find((c) => c.id === rawId);
+    const nextStart = shared?.startTime || item.startTime;
+    const nextEnd = shared?.endTime || item.endTime;
+    const matchedStartSlot = findSlotNumberByTime(nextStart, 'start');
+    const matchedEndSlot = findSlotNumberByTime(nextEnd, 'end');
+    const editingShared = Boolean(shared && (isDosen || (isClassRep && canClassRepManageCourse(shared))));
+    const initialSlots =
+      matchedStartSlot && matchedEndSlot && matchedEndSlot >= matchedStartSlot
+        ? Array.from({ length: matchedEndSlot - matchedStartSlot + 1 }, (_, i) => matchedStartSlot + i)
+        : [];
+
+    setFormError('');
+    setEditingCourseId(editingShared ? rawId : item.id);
+    setEditingPersonalOnly(isClassRep && !item.isShared && !shared);
     setCourseName(shared?.courseName || item.courseName);
     setRoom(shared?.room ?? item.room);
     setDay(shared?.day || item.day);
-    setStartTime(shared?.startTime || item.startTime);
-    setEndTime(shared?.endTime || item.endTime);
+    setStartTime(nextStart);
+    setEndTime(nextEnd);
+    setSelectedSlots(initialSlots);
     setCredits(shared?.credits ?? item.credits);
     setColor(shared?.color || item.color);
     if (isDosen) {
       setTargetProdi(shared?.studyProgram || item.studyProgram || targetProdi);
       setTargetBatch(shared?.batchYear || item.batchYear || targetBatch);
       setTargetClassGroup(shared?.classGroup || item.classGroup || 'A');
+    } else if (isClassRep && shared) {
+      setLecturer(shared.lecturerName || '');
     } else {
       setLecturer(item.lecturer);
     }
@@ -208,58 +424,206 @@ export function AcademicView({
     }
   };
 
+  const effectiveTargetProdi = isDosen ? targetProdi : currentUser.studyProgram;
+  const effectiveTargetBatch = isDosen
+    ? targetBatch.trim().replace(/\D/g, '').slice(0, 4) || String(new Date().getFullYear())
+    : currentUser.batchYear || String(new Date().getFullYear());
+  const effectiveTargetClassGroup = isDosen ? targetClassGroup : currentUser.classGroup || 'A';
+  const effectiveFormSharesCourse = isDosen || (isClassRep && !editingPersonalOnly);
+
+  const findScheduleConflict = (
+    checkStart: string,
+    checkEnd: string
+  ): { course: SharedCourseSchedule; reasons: string[] } | null => {
+    if (!effectiveFormSharesCourse) return null;
+    return getConflictForContext(
+      day,
+      checkStart,
+      checkEnd,
+      effectiveTargetProdi,
+      effectiveTargetBatch,
+      effectiveTargetClassGroup,
+      room,
+      lecturer,
+      editingCourseId
+    );
+  };
+
+  const slotBlocks = useMemo(() => groupContiguousSlots(selectedSlots), [selectedSlots]);
+
+  const scheduleConflict = useMemo(() => {
+    if (!effectiveFormSharesCourse) return null;
+    if (slotBlocks.length > 0) {
+      for (const b of slotBlocks) {
+        const hit = findScheduleConflict(b.startTime, b.endTime);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    return editingCourseId ? findScheduleConflict(startTime, endTime) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    effectiveFormSharesCourse,
+    slotBlocks,
+    sharedCourses,
+    editingCourseId,
+    day,
+    startTime,
+    endTime,
+    effectiveTargetProdi,
+    effectiveTargetBatch,
+    effectiveTargetClassGroup,
+    room,
+    lecturer,
+    isDosen,
+    currentUser.uid,
+  ]);
+
+  const slotOccupancy = useMemo(() => {
+    const map: Record<number, { course: SharedCourseSchedule; reasons: string[] } | null> = {};
+    for (const s of CLASS_TIME_SLOTS) {
+      map[s.slot] = effectiveFormSharesCourse ? findScheduleConflict(s.start, s.end) : null;
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    effectiveFormSharesCourse,
+    sharedCourses,
+    editingCourseId,
+    day,
+    effectiveTargetProdi,
+    effectiveTargetBatch,
+    effectiveTargetClassGroup,
+    room,
+    lecturer,
+    isDosen,
+    currentUser.uid,
+  ]);
+
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (courseName.trim().length < 2 || timetable.length >= 30) return;
+    setFormError('');
+    if (courseName.trim().length < 2) return;
+    if (!effectiveFormSharesCourse && !editingCourseId && timetable.length >= 30) return;
 
     const cleanName = courseName.trim().slice(0, 60);
     const cleanRoom = room.trim().slice(0, 40);
-    const cleanCredits = isStaff ? 1 : Math.max(1, Math.min(8, Math.round(Number(credits) || 2)));
-    const cleanBatch = (targetBatch.trim().replace(/\D/g, '').slice(0, 4) || String(new Date().getFullYear()));
-    const cleanClassLabel = isDosen ? formatClassLabel(targetProdi, targetClassGroup) : lecturer.trim().slice(0, 60);
+    const cleanBatch = effectiveTargetBatch;
+    const cleanClassLabel = formatClassLabel(effectiveTargetProdi, effectiveTargetClassGroup);
+    const effectiveLecturerName = isDosen
+      ? currentUser.displayName.slice(0, 80)
+      : lecturer.trim().slice(0, 80) || currentUser.displayName.slice(0, 80);
 
     const isEditing = Boolean(editingCourseId);
-    const id = editingCourseId || makeSafeId('cls');
-    const existingShared = isEditing ? sharedCourses.find((c) => c.id === id) : undefined;
-    const entry: TimetableEntry = {
-      id,
-      courseName: cleanName,
-      lecturer: isDosen ? `${cleanClassLabel} · Angkatan ${cleanBatch}` : cleanClassLabel,
-      room: cleanRoom,
-      day,
-      startTime,
-      endTime,
-      credits: cleanCredits,
-      color,
-      ...(isDosen
-        ? {
-            studyProgram: targetProdi,
-            batchYear: cleanBatch,
-            classGroup: targetClassGroup,
-            isShared: true,
-          }
-        : {}),
-    };
 
-    const next = (
-      isEditing ? timetable.map((item) => (item.id === id ? entry : item)) : [...timetable, entry]
-    ).sort((a, b) => a.startTime.localeCompare(b.startTime));
-    await persistAcademic(next, gpaCourses);
+    if (!effectiveFormSharesCourse) {
+      if (startTime >= endTime) {
+        setFormError('Jam selesai harus lebih besar dari jam mulai.');
+        return;
+      }
+      const cleanCredits = isStaff ? 1 : Math.max(1, Math.min(8, Math.round(Number(credits) || 2)));
+      const id = editingCourseId || makeSafeId('cls');
+      const entry: TimetableEntry = {
+        id,
+        courseName: cleanName,
+        lecturer: lecturer.trim().slice(0, 60),
+        room: cleanRoom,
+        day,
+        startTime,
+        endTime,
+        credits: cleanCredits,
+        color,
+      };
+      const next = (
+        isEditing ? timetable.map((item) => (item.id === id ? entry : item)) : [...timetable, entry]
+      ).sort((a, b) => a.startTime.localeCompare(b.startTime));
+      await persistAcademic(next, gpaCourses);
+      resetClassForm(day);
+      setSelectedDay(day);
+      setShowAddClass(false);
+      return;
+    }
 
-    if (isDosen) {
-      try {
-        if (isEditing) {
-          await updateDoc(doc(db, 'courses', id), {
+    const blocksToSave: Array<{
+      startTime: string;
+      endTime: string;
+      credits: number;
+      label: string;
+    }> =
+      slotBlocks.length > 0
+        ? slotBlocks.map((b) => ({
+            startTime: b.startTime,
+            endTime: b.endTime,
+            credits:
+              slotBlocks.length === 1
+                ? Math.max(1, Math.min(8, Math.round(Number(credits) || b.slotCount)))
+                : Math.max(1, Math.min(8, b.slotCount)),
+            label: b.label,
+          }))
+        : isEditing && startTime < endTime
+        ? [
+            {
+              startTime,
+              endTime,
+              credits: Math.max(1, Math.min(8, Math.round(Number(credits) || 2))),
+              label: formatSlotRangeLabel(startTime, endTime) || `${startTime}–${endTime}`,
+            },
+          ]
+        : [];
+
+    if (blocksToSave.length === 0) {
+      setFormError('Pilih minimal satu slot jam kuliah terlebih dahulu.');
+      return;
+    }
+
+    if (scheduleConflict) {
+      setFormError(
+        `Tidak bisa disimpan: ${scheduleConflict.reasons.join(', ')} dengan "${scheduleConflict.course.courseName}" (${scheduleConflict.course.startTime}–${scheduleConflict.course.endTime}).`
+      );
+      return;
+    }
+
+    const savedIds: string[] = [];
+    const newPersonalEntries: TimetableEntry[] = [];
+    const firstId = editingCourseId || makeSafeId('cls');
+    const existingShared = isEditing ? sharedCourses.find((c) => c.id === firstId) : undefined;
+
+    try {
+      for (let i = 0; i < blocksToSave.length; i++) {
+        const block = blocksToSave[i];
+        const id = i === 0 && isEditing ? firstId : makeSafeId('cls');
+        savedIds.push(id);
+
+        if (isDosen) {
+          newPersonalEntries.push({
+            id,
             courseName: cleanName,
-            lecturerName: currentUser.displayName.slice(0, 80),
-            studyProgram: targetProdi,
-            batchYear: cleanBatch,
-            classGroup: targetClassGroup,
+            lecturer: `${cleanClassLabel} · Angkatan ${cleanBatch}`,
             room: cleanRoom,
             day,
-            startTime,
-            endTime,
-            credits: cleanCredits,
+            startTime: block.startTime,
+            endTime: block.endTime,
+            credits: block.credits,
+            color,
+            studyProgram: effectiveTargetProdi,
+            batchYear: cleanBatch,
+            classGroup: effectiveTargetClassGroup,
+            isShared: true,
+          });
+        }
+
+        if (i === 0 && isEditing && existingShared) {
+          await updateDoc(doc(db, 'courses', id), {
+            courseName: cleanName,
+            lecturerName: effectiveLecturerName,
+            studyProgram: effectiveTargetProdi,
+            batchYear: cleanBatch,
+            classGroup: effectiveTargetClassGroup,
+            room: cleanRoom,
+            day,
+            startTime: block.startTime,
+            endTime: block.endTime,
+            credits: block.credits,
             color,
             updatedAt: serverTimestamp(),
           });
@@ -267,103 +631,126 @@ export function AcademicView({
           await setDoc(doc(db, 'courses', id), {
             courseName: cleanName,
             lecturerId: currentUser.uid,
-            lecturerName: currentUser.displayName.slice(0, 80),
-            studyProgram: targetProdi,
+            lecturerName: effectiveLecturerName,
+            studyProgram: effectiveTargetProdi,
             batchYear: cleanBatch,
-            classGroup: targetClassGroup,
+            classGroup: effectiveTargetClassGroup,
             room: cleanRoom,
             day,
-            startTime,
-            endTime,
-            credits: cleanCredits,
+            startTime: block.startTime,
+            endTime: block.endTime,
+            credits: block.credits,
             color,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
+
         const savedShared: SharedCourseSchedule = {
           id,
           courseName: cleanName,
-          lecturerId: existingShared?.lecturerId || currentUser.uid,
-          lecturerName: currentUser.displayName.slice(0, 80),
-          studyProgram: targetProdi,
+          lecturerId: i === 0 && existingShared ? existingShared.lecturerId : currentUser.uid,
+          lecturerName: effectiveLecturerName,
+          studyProgram: effectiveTargetProdi,
           batchYear: cleanBatch,
-          classGroup: targetClassGroup,
+          classGroup: effectiveTargetClassGroup,
           room: cleanRoom,
           day,
-          startTime,
-          endTime,
-          credits: cleanCredits,
+          startTime: block.startTime,
+          endTime: block.endTime,
+          credits: block.credits,
           color,
-          ...(existingShared?.createdAt ? { createdAt: existingShared.createdAt } : {}),
+          ...(i === 0 && existingShared?.createdAt ? { createdAt: existingShared.createdAt } : {}),
         };
         onCourseCreated(savedShared);
+      }
 
-        // Notify matching verified students (in-app)
-        const matchingStudents = allUsers.filter((u) => {
-          if (u.role !== 'mahasiswa' || u.verificationStatus !== 'verified') return false;
-          if (u.studyProgram !== targetProdi) return false;
-          if (u.batchYear !== cleanBatch) return false;
-          if (targetClassGroup === 'Semua') return true;
-          return !u.classGroup || u.classGroup === targetClassGroup;
+      if (isDosen && newPersonalEntries.length > 0) {
+        const replacedId = isEditing ? firstId : null;
+        const baseList = replacedId ? timetable.filter((item) => item.id !== replacedId) : timetable;
+        const nextPersonal = [...baseList, ...newPersonalEntries].sort((a, b) =>
+          a.startTime.localeCompare(b.startTime)
+        );
+        await persistAcademic(nextPersonal, gpaCourses);
+      }
+
+      // Notify matching verified classmates (1 combined notification batch)
+      const matchingStudents = allUsers.filter((u) => {
+        if (u.uid === currentUser.uid) return false;
+        if (u.role !== 'mahasiswa' || u.verificationStatus !== 'verified') return false;
+        if (u.studyProgram !== effectiveTargetProdi) return false;
+        if (u.batchYear !== cleanBatch) return false;
+        if (effectiveTargetClassGroup === 'Semua') return true;
+        return !u.classGroup || u.classGroup === effectiveTargetClassGroup;
+      });
+      const combinedTimeLabel = blocksToSave
+        .map((b) => `${b.label} (${b.startTime}–${b.endTime})`)
+        .join(' & ');
+      const notifTitle = isEditing
+        ? `Perubahan Jadwal: ${cleanName} (${cleanClassLabel})`
+        : `Jadwal Baru: ${cleanName} (${cleanClassLabel})`;
+      const notifBody = `${day}, ${combinedTimeLabel}${cleanRoom ? ` · ${cleanRoom}` : ''} oleh ${
+        isClassRep ? `${currentUser.displayName} (Ketua Tingkat)` : currentUser.displayName
+      }.`;
+      if (matchingStudents.length > 0) {
+        await dispatchNotifications({
+          recipientIds: matchingStudents.map((s) => s.uid),
+          sender: currentUser,
+          type: 'class_schedule',
+          title: notifTitle,
+          body: notifBody,
+          targetType: 'academic',
+          targetId: savedIds[0],
         });
-        const notifTitle = isEditing
-          ? `Perubahan Jadwal: ${cleanName} (${cleanClassLabel})`
-          : `Jadwal Baru: ${cleanName} (${cleanClassLabel})`;
-        const notifBody = `${day}, ${startTime}–${endTime}${cleanRoom ? ` · ${cleanRoom}` : ''} oleh ${currentUser.displayName}.`;
-        if (matchingStudents.length > 0) {
-          await dispatchNotifications({
-            recipientIds: matchingStudents.map((s) => s.uid),
-            sender: currentUser,
-            type: 'class_schedule',
-            title: notifTitle,
-            body: notifBody,
-            targetType: 'academic',
-            targetId: id,
-          });
-        }
+      }
 
-        // Fire external Web Push notification via Cloudflare Worker (FCM HTTP v1 API)
+      // External Web Push (Worker currently authorizes dosen/admin senders)
+      if (isDosen) {
         triggerClassSchedulePush({
           action: isEditing ? 'updated' : 'created',
-          courseId: id,
+          courseId: savedIds[0],
           courseName: cleanName,
-          studyProgram: targetProdi,
+          studyProgram: effectiveTargetProdi,
           batchYear: cleanBatch,
-          classGroup: targetClassGroup,
+          classGroup: effectiveTargetClassGroup,
           day,
-          startTime,
-          endTime,
+          startTime: blocksToSave[0].startTime,
+          endTime: blocksToSave[blocksToSave.length - 1].endTime,
           room: cleanRoom,
         }).catch(() => {});
-
-        setScheduleNotice(
-          matchingStudents.length > 0
-            ? `${isEditing ? 'Perubahan tersinkron' : 'Tersinkron'} ke ${matchingStudents.length} mahasiswa ${cleanClassLabel} (${cleanBatch}).`
-            : `Jadwal ${cleanClassLabel} (${cleanBatch}) ${isEditing ? 'diperbarui' : 'diterbitkan'}.`
-        );
-        setTimeout(() => setScheduleNotice(''), 4000);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `courses/${id}`);
       }
+
+      const sessionText = blocksToSave.length > 1 ? ` (${blocksToSave.length} sesi)` : '';
+      setScheduleNotice(
+        matchingStudents.length > 0
+          ? `${isEditing ? 'Perubahan tersinkron' : 'Tersinkron'}${sessionText} ke ${matchingStudents.length} mahasiswa ${cleanClassLabel} (${cleanBatch}).`
+          : `Jadwal ${cleanClassLabel} (${cleanBatch})${sessionText} ${isEditing ? 'diperbarui' : 'diterbitkan'}.`
+      );
+      setTimeout(() => setScheduleNotice(''), 4000);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `courses/${savedIds[0] || firstId}`);
     }
 
-    resetClassForm();
+    resetClassForm(day);
     setSelectedDay(day);
     setShowAddClass(false);
   };
 
   const handleDeleteClass = async (id: string, isSharedDoc?: boolean) => {
-    await persistAcademic(
-      timetable.filter((c) => c.id !== id),
-      gpaCourses
-    );
-    if (isDosen || isSharedDoc) {
+    const rawId = getRawCourseId(id);
+    const inPersonal = timetable.some((c) => c.id === id || c.id === rawId);
+    if (inPersonal) {
+      await persistAcademic(
+        timetable.filter((c) => c.id !== id && c.id !== rawId),
+        gpaCourses
+      );
+    }
+    if (isDosen || (isClassRep && isSharedDoc)) {
       try {
-        await deleteDoc(doc(db, 'courses', id));
-        onCourseDeleted(id);
-      } catch {
-        // ignore if doc wasn't in shared courses collection
+        await deleteDoc(doc(db, 'courses', rawId));
+        onCourseDeleted(rawId);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `courses/${rawId}`);
       }
     }
   };
@@ -645,7 +1032,19 @@ export function AcademicView({
             </div>
           )}
 
-          {isStudent && onUpdateStudentClassGroup && (
+          {isStudent && isClassRep && (
+            <div className="bg-[#673A94]/[0.07] dark:bg-[#673A94]/20 border border-[#673A94]/25 rounded-2xl p-3.5 text-xs text-[#4B2770] dark:text-[#DEC5FB] leading-snug">
+              <span className="font-bold">Mode Ketua Tingkat:</span>{' '}
+              Anda dapat mengatur jadwal kelas{' '}
+              <span className="font-semibold">
+                {formatClassLabel(formatStudyProgramLabel(currentUser.studyProgram), currentUser.classGroup || 'A')}
+                {currentUser.batchYear ? ` · Angkatan ${currentUser.batchYear}` : ''}
+              </span>{' '}
+              agar otomatis tampil di akun seluruh teman sekelas. Jadwal gabungan lintas kelas tetap dikunci oleh dosen.
+            </div>
+          )}
+
+          {isStudent && !isClassRep && onUpdateStudentClassGroup && (
             <div className="bg-[#3E4095]/[0.06] dark:bg-[#3E4095]/20 border border-[#3E4095]/20 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="text-xs text-[#2D2F73] dark:text-[#D5D8FF] leading-snug">
                 <span className="font-bold">Sinkronisasi Jadwal Dosen:</span>{' '}
@@ -703,17 +1102,45 @@ export function AcademicView({
                 </>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setDay(selectedDay);
-                setShowAddClass((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              {isDosen ? 'Tambah Kelas' : isStaff ? 'Tambah Agenda' : 'Tambah Mata Kuliah'}
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {isClassRep && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetClassForm();
+                    setEditingPersonalOnly(true);
+                    setDay(selectedDay);
+                    setShowAddClass(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Catatan Pribadi
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!showAddClass) {
+                    setDay(selectedDay);
+                    resetClassForm(selectedDay);
+                  } else {
+                    resetClassForm(selectedDay);
+                  }
+                  setShowAddClass((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                {isDosen
+                  ? 'Tambah Kelas'
+                  : isClassRep
+                  ? 'Tambah Jadwal Kelas'
+                  : isStaff
+                  ? 'Tambah Agenda'
+                  : 'Tambah Catatan Pribadi'}
+              </button>
+            </div>
           </div>
 
           {showAddClass && (
@@ -726,14 +1153,18 @@ export function AcademicView({
                   {editingCourseId
                     ? isDosen
                       ? 'Ubah Jadwal Mengajar'
+                      : isClassRep && !editingPersonalOnly
+                      ? 'Ubah Jadwal Kelas'
                       : isStaff
                       ? 'Ubah Agenda Kerja'
-                      : 'Ubah Jadwal Kuliah'
+                      : 'Ubah Catatan Pribadi'
                     : isDosen
                     ? 'Tambah Jadwal Mengajar'
+                    : isClassRep && !editingPersonalOnly
+                    ? 'Tambah Jadwal Kelas'
                     : isStaff
                     ? 'Tambah Agenda Kerja'
-                    : 'Tambah Jadwal Kuliah'}
+                    : 'Tambah Catatan Pribadi'}
                 </span>
                 <button
                   type="button"
@@ -765,7 +1196,9 @@ export function AcademicView({
                     placeholder={
                       isStaff
                         ? 'Penanggung jawab / catatan (opsional)'
-                        : 'Nama dosen (opsional)'
+                        : isClassRep && !editingPersonalOnly
+                        ? 'Nama dosen pengampu'
+                        : 'Keterangan / catatan pribadi (opsional)'
                     }
                     className="px-3 py-2 text-sm rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] focus:outline-none"
                   />
@@ -834,6 +1267,15 @@ export function AcademicView({
                   </>
                 )}
 
+                {isClassRep && !editingPersonalOnly && (
+                  <div className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#673A94]/[0.06] dark:bg-[#673A94]/20 text-xs text-[#4B2770] dark:text-[#DEC5FB]">
+                    Berlaku untuk seluruh kelas{' '}
+                    <span className="font-bold">
+                      {formatClassLabel(effectiveTargetProdi, effectiveTargetClassGroup)} · Angkatan {effectiveTargetBatch}
+                    </span>.
+                  </div>
+                )}
+
                 {!isDosen && (
                   <input
                     type="text"
@@ -846,38 +1288,214 @@ export function AcademicView({
                 )}
                 <SelectDropdown
                   value={day}
-                  onChange={(v) => setDay(v as TimetableEntry['day'])}
+                  onChange={(v) => {
+                    setDay(v as TimetableEntry['day']);
+                    setFormError('');
+                  }}
                   size="sm"
                   ariaLabel="Hari"
                   options={WEEK_DAYS.map((d) => ({ value: d, label: d }))}
                 />
-                <div className={`flex items-center gap-2 ${isStaff ? 'sm:col-span-2' : ''}`}>
-                  <input
-                    type="time"
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    className="flex-1 px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
-                  />
-                  <span className="text-xs text-[#69708A]">s/d</span>
-                  <input
-                    type="time"
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
-                    className="flex-1 px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
-                  />
-                </div>
+                {effectiveFormSharesCourse ? (
+                  <div className="sm:col-span-2 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#585E75] dark:text-[#A4AAC2]">
+                        {editingCourseId
+                          ? 'Pilih slot jam (mode ubah 1 sesi)'
+                          : 'Pilih slot jam (bisa pilih terpisah, mis. Jam 1 & Jam 6)'}
+                      </span>
+                      <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                        50 menit/jam
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {CLASS_TIME_SLOTS.slice(0, 6).map((s) => {
+                        const selected = selectedSlots.includes(s.slot);
+                        const conflict = slotOccupancy[s.slot];
+                        const disabled = Boolean(conflict && !selected);
+                        return (
+                          <button
+                            key={s.slot}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => handleToggleSlot(s.slot)}
+                            title={
+                              conflict
+                                ? `${conflict.reasons.join(', ')} — ${conflict.course.courseName} (${conflict.course.lecturerName})`
+                                : `${s.label} (${s.start}–${s.end})`
+                            }
+                            className={`px-2.5 py-2 rounded-xl border text-left transition-colors ${
+                              selected
+                                ? 'bg-[#3E4095] dark:bg-[#673A94] border-[#3E4095] dark:border-[#673A94] text-white cursor-pointer'
+                                : disabled
+                                ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200/80 dark:border-rose-900/50 text-rose-500/80 dark:text-rose-300/70 cursor-not-allowed'
+                                : 'bg-[#F6F7FA] dark:bg-[#0F121D] border-[#DCE0EC] dark:border-[#2C3247] text-[#111322] dark:text-[#F1F3FA] hover:border-[#3E4095] dark:hover:border-[#673A94] cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-bold">{s.label}</span>
+                              {conflict && !selected && (
+                                <span className="text-[10px] font-semibold">Terisi</span>
+                              )}
+                            </div>
+                            <div
+                              className={`text-[11px] font-mono tabular-nums ${
+                                selected ? 'text-white/85' : 'text-[#69708A] dark:text-[#8F96B2]'
+                              }`}
+                            >
+                              {s.start}–{s.end}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-2 py-0.5 text-[11px] font-medium text-[#69708A] dark:text-[#8F96B2]">
+                      <span className="flex-1 h-px bg-[#E4E7F0] dark:bg-[#262B3D]" />
+                      <span>{ISHOMA_BREAK_LABEL}</span>
+                      <span className="flex-1 h-px bg-[#E4E7F0] dark:bg-[#262B3D]" />
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {CLASS_TIME_SLOTS.slice(6).map((s) => {
+                        const selected = selectedSlots.includes(s.slot);
+                        const conflict = slotOccupancy[s.slot];
+                        const disabled = Boolean(conflict && !selected);
+                        return (
+                          <button
+                            key={s.slot}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => handleToggleSlot(s.slot)}
+                            title={
+                              conflict
+                                ? `${conflict.reasons.join(', ')} — ${conflict.course.courseName} (${conflict.course.lecturerName})`
+                                : `${s.label} (${s.start}–${s.end})`
+                            }
+                            className={`px-2.5 py-2 rounded-xl border text-left transition-colors ${
+                              selected
+                                ? 'bg-[#3E4095] dark:bg-[#673A94] border-[#3E4095] dark:border-[#673A94] text-white cursor-pointer'
+                                : disabled
+                                ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200/80 dark:border-rose-900/50 text-rose-500/80 dark:text-rose-300/70 cursor-not-allowed'
+                                : 'bg-[#F6F7FA] dark:bg-[#0F121D] border-[#DCE0EC] dark:border-[#2C3247] text-[#111322] dark:text-[#F1F3FA] hover:border-[#3E4095] dark:hover:border-[#673A94] cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-bold">{s.label}</span>
+                              {conflict && !selected && (
+                                <span className="text-[10px] font-semibold">Terisi</span>
+                              )}
+                            </div>
+                            <div
+                              className={`text-[11px] font-mono tabular-nums ${
+                                selected ? 'text-white/85' : 'text-[#69708A] dark:text-[#8F96B2]'
+                              }`}
+                            >
+                              {s.start}–{s.end}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="text-[11px] text-[#585E75] dark:text-[#9AA1BA]">
+                      {slotBlocks.length === 0 ? (
+                        editingCourseId ? (
+                          <span>
+                            Jam tersimpan saat ini:{' '}
+                            <strong className="font-mono text-[#111322] dark:text-[#F1F3FA]">
+                              {startTime}–{endTime}
+                            </strong>{' '}
+                            (pilih slot di atas jika ingin memindahkan).
+                          </span>
+                        ) : (
+                          <span>Belum ada slot dipilih. Ketuk salah satu jam yang kosong di atas.</span>
+                        )
+                      ) : slotBlocks.length === 1 ? (
+                        <span>
+                          Slot terpilih:{' '}
+                          <strong className="font-mono text-[#111322] dark:text-[#F1F3FA]">
+                            {slotBlocks[0].label} ({slotBlocks[0].startTime}–{slotBlocks[0].endTime})
+                          </strong>
+                        </span>
+                      ) : (
+                        <span>
+                          {slotBlocks.length} sesi terpisah:{' '}
+                          <strong className="font-mono text-[#111322] dark:text-[#F1F3FA]">
+                            {slotBlocks
+                              .map((b) => `${b.label} (${b.startTime}–${b.endTime})`)
+                              .join(' · ')}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className={`flex items-center gap-2 ${isStaff ? 'sm:col-span-2' : ''}`}>
+                    <input
+                      type="time"
+                      value={startTime}
+                      onChange={(e) => {
+                        setStartTime(e.target.value);
+                        setFormError('');
+                      }}
+                      className="flex-1 px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
+                    />
+                    <span className="text-xs text-[#69708A]">s/d</span>
+                    <input
+                      type="time"
+                      value={endTime}
+                      onChange={(e) => {
+                        setEndTime(e.target.value);
+                        setFormError('');
+                      }}
+                      className="flex-1 px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
+                    />
+                  </div>
+                )}
                 {!isStaff && (
-                  <input
-                    type="number"
-                    min={1}
-                    max={8}
-                    value={credits}
-                    onChange={(e) => setCredits(Number(e.target.value))}
-                    placeholder="SKS"
-                    className="px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D]"
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={slotBlocks.length > 1 ? selectedSlots.length : credits}
+                      disabled={effectiveFormSharesCourse && slotBlocks.length > 1}
+                      onChange={(e) => setCredits(Number(e.target.value))}
+                      placeholder="SKS"
+                      className="w-24 px-3 py-2 text-sm font-mono rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] bg-[#F6F7FA] dark:bg-[#0F121D] disabled:opacity-60"
+                    />
+                    <span className="text-[11px] text-[#69708A] dark:text-[#8F96B2]">
+                      {effectiveFormSharesCourse && slotBlocks.length > 1
+                        ? 'SKS total otomatis dibagi per sesi'
+                        : 'SKS'}
+                    </span>
+                  </div>
                 )}
               </div>
+
+              {effectiveFormSharesCourse && scheduleConflict && (
+                <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">Jadwal bentrok — tidak dapat disimpan</div>
+                    <div>
+                      {scheduleConflict.reasons.join(' · ')} dengan{' '}
+                      <span className="font-semibold">{scheduleConflict.course.courseName}</span> (
+                      {scheduleConflict.course.day}, {scheduleConflict.course.startTime}–{scheduleConflict.course.endTime}
+                      {scheduleConflict.course.room ? ` · ${scheduleConflict.course.room}` : ''} ·{' '}
+                      {scheduleConflict.course.lecturerName}).
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {formError && !scheduleConflict && (
+                <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-xs font-medium text-rose-700 dark:text-rose-200">
+                  {formError}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex items-center gap-2">
@@ -896,8 +1514,12 @@ export function AcademicView({
                 </div>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold cursor-pointer"
+                  disabled={
+                    saving ||
+                    Boolean(effectiveFormSharesCourse && scheduleConflict) ||
+                    Boolean(effectiveFormSharesCourse && !editingCourseId && slotBlocks.length === 0)
+                  }
+                  className="px-4 py-2 rounded-xl bg-pdti-gradient text-white text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   {saving ? 'Menyimpan...' : editingCourseId ? 'Simpan Perubahan' : 'Simpan ke Jadwal'}
                 </button>
@@ -940,6 +1562,8 @@ export function AcademicView({
             ) : (
               dayClasses.map((item) => {
                 const sw = ACCENT_SWATCHES[item.color] || ACCENT_SWATCHES.indigo;
+                const readOnlyShared = !canEditTimetableItem(item);
+                const slotBadge = formatSlotRangeLabel(item.startTime, item.endTime);
                 return (
                   <div
                     key={item.id}
@@ -947,6 +1571,7 @@ export function AcademicView({
                   >
                     <div className="space-y-1 min-w-0">
                       <div className={`text-xs font-mono font-semibold tabular-nums ${sw.text}`}>
+                        {slotBadge ? `${slotBadge} · ` : ''}
                         {item.startTime} – {item.endTime}
                         {!isStaff ? ` · ${item.credits} SKS` : ''}
                       </div>
@@ -959,7 +1584,7 @@ export function AcademicView({
                       </div>
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
-                      {!(isStudent && item.isShared) && (
+                      {!readOnlyShared && (
                         <button
                           type="button"
                           onClick={() => startEditClass(item)}
@@ -972,15 +1597,19 @@ export function AcademicView({
                       <button
                         type="button"
                         onClick={() => handleDeleteClass(item.id, item.isShared)}
-                        disabled={isStudent && item.isShared}
+                        disabled={readOnlyShared}
                         className={`p-1.5 shrink-0 ${
-                          isStudent && item.isShared
+                          readOnlyShared
                             ? 'text-[#69708A]/50 cursor-default'
                             : 'text-[#69708A] hover:text-[#C62C90] cursor-pointer'
                         }`}
-                        title={isStudent && item.isShared ? 'Jadwal resmi dari dosen' : 'Hapus jadwal'}
+                        title={
+                          readOnlyShared
+                            ? 'Jadwal resmi kelas (terkunci)'
+                            : 'Hapus jadwal'
+                        }
                       >
-                        {isStudent && item.isShared ? (
+                        {readOnlyShared ? (
                           <Lock className="w-3.5 h-3.5" />
                         ) : (
                           <Trash2 className="w-4 h-4" />
@@ -1015,7 +1644,8 @@ export function AcademicView({
                   ) : (
                     items.map((item) => {
                       const sw = ACCENT_SWATCHES[item.color] || ACCENT_SWATCHES.indigo;
-                      const readOnlyShared = isStudent && item.isShared;
+                      const readOnlyShared = !canEditTimetableItem(item);
+                      const slotBadge = formatSlotRangeLabel(item.startTime, item.endTime);
                       return (
                         <div
                           key={item.id}
@@ -1023,7 +1653,7 @@ export function AcademicView({
                         >
                           <div className="flex items-start justify-between gap-1">
                             <span className={`text-[11px] font-mono font-semibold tabular-nums ${sw.text}`}>
-                              {item.startTime}
+                              {slotBadge || item.startTime}
                             </span>
                             {readOnlyShared ? (
                               <Lock className="w-3 h-3 text-[#69708A]/60 shrink-0" />

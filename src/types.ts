@@ -14,6 +14,7 @@ export interface UserProfile {
   nimNidn: string;
   batchYear: string;
   classGroup?: string;
+  isClassRep?: boolean;
   bio: string;
   photoUrl?: string;
   bannerUrl?: string;

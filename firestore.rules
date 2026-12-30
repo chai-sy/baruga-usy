@@ -34,9 +34,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function isDevOwner() {
+      return isVerifiedEmail() && request.auth.token.email == 'suspended.future@gmail.com';
+    }
+
     function isAdmin() {
-      return isVerifiedEmail() && (
-        request.auth.token.email == 'suspended.future@gmail.com' ||
+      return isDevOwner() || (
+        isVerifiedEmail() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -111,7 +115,7 @@ service cloud.firestore {
         'nimNidn', 'batchYear', 'bio', 'verificationStatus', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'uid', 'displayName', 'role', 'faculty', 'studyProgram', 'staffUnit', 'isAdmin',
+        'uid', 'displayName', 'role', 'faculty', 'studyProgram', 'staffUnit', 'isAdmin', 'isClassRep',
         'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl', 'verificationStatus',
         'claimStatus', 'claimedProfileId', 'claimedBy',
         'rejectionReason', 'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt'
@@ -123,6 +127,7 @@ service cloud.firestore {
       data.studyProgram is string && data.studyProgram.size() >= 2 && data.studyProgram.size() <= 100 &&
       (!('staffUnit' in data) || (data.staffUnit is string && data.staffUnit.size() <= 80)) &&
       (!('isAdmin' in data) || data.isAdmin is bool) &&
+      (!('isClassRep' in data) || data.isClassRep is bool) &&
       data.nimNidn is string && data.nimNidn.size() >= 3 && data.nimNidn.size() <= 32 &&
       data.batchYear is string && data.batchYear.size() <= 10 &&
       (!('classGroup' in data) || (data.classGroup is string && data.classGroup.size() <= 20)) &&
@@ -525,13 +530,15 @@ service cloud.firestore {
           (isOwner(uid) && incoming().uid == request.auth.uid && (
             (isAdmin() && incoming().role in ['dosen', 'staf', 'admin'] && incoming().verificationStatus == 'verified') ||
             (incoming().role in ['mahasiswa', 'dosen', 'staf'] && incoming().verificationStatus == 'pending' &&
-              (!('isAdmin' in incoming()) || incoming().isAdmin == false))
+              (!('isAdmin' in incoming()) || incoming().isAdmin == false) &&
+              (!('isClassRep' in incoming()) || incoming().isClassRep == false))
           )) ||
           (isAdmin() && uid.matches('^pre_.*') && incoming().uid == uid &&
             incoming().role in ['dosen', 'staf'] &&
             incoming().verificationStatus == 'verified' &&
             incoming().claimStatus == 'unclaimed' &&
-            (!('isAdmin' in incoming()) || incoming().isAdmin == false)) ||
+            (!('isAdmin' in incoming()) || incoming().isAdmin == false) &&
+            (!('isClassRep' in incoming()) || incoming().isClassRep == false)) ||
           (isAdmin() && uid.matches('^demo_.*') && incoming().uid == uid &&
             incoming().role in ['mahasiswa', 'dosen', 'staf'])
         );
@@ -545,13 +552,13 @@ service cloud.firestore {
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'verificationStatus', 'role', 'displayName', 'studyProgram', 'staffUnit',
-            'isAdmin', 'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl', 'claimStatus', 'claimedBy',
+            'isAdmin', 'isClassRep', 'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl', 'claimStatus', 'claimedBy',
             'claimedProfileId', 'rejectionReason', 'verifiedBy', 'verifiedAt', 'updatedAt'
-          ])) ||
-          // Non-admin users can only update their photo, banner, bio, and optional student classGroup (name/role/NUPTK/NIM are strictly locked!)
+          ]) && (!incoming().diff(existing()).affectedKeys().hasAny(['isClassRep']) || isDevOwner())) ||
+          // Non-admin users can only update their photo, banner, bio, and optional student classGroup (name/role/NUPTK/NIM are strictly locked; Ketua Tingkat cannot self-switch classGroup!)
           (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
             'bio', 'photoUrl', 'bannerUrl', 'classGroup', 'updatedAt'
-          ])) ||
+          ]) && (!('isClassRep' in existing() && existing().isClassRep == true) || !incoming().diff(existing()).affectedKeys().hasAny(['classGroup']))) ||
           (isOwner(uid) && existing().verificationStatus == 'rejected' && incoming().verificationStatus == 'pending' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'faculty', 'studyProgram', 'nimNidn', 'batchYear', 'classGroup', 'bio', 'photoUrl', 'bannerUrl',
@@ -603,6 +610,15 @@ service cloud.firestore {
     // ---------------------------------------------------------
     // Shared Lecturer Course Schedules (synced to students)
     // ---------------------------------------------------------
+    function isCourseClassRep(data) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return u.role == 'mahasiswa' &&
+        ('isClassRep' in u && u.isClassRep == true) &&
+        u.studyProgram == data.studyProgram &&
+        u.batchYear == data.batchYear &&
+        'classGroup' in u && u.classGroup == data.classGroup;
+    }
+
     match /courses/{courseId} {
       allow get, list: if isVerifiedCivitas();
       allow create: if isVerifiedCivitas() &&
@@ -613,6 +629,9 @@ service cloud.firestore {
         (isAdmin() || (
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'dosen' &&
           incoming().lecturerId == request.auth.uid
+        ) || (
+          isCourseClassRep(incoming()) &&
+          incoming().lecturerId == request.auth.uid
         ));
       allow update: if isVerifiedCivitas() &&
         isValidId(courseId) &&
@@ -620,9 +639,11 @@ service cloud.firestore {
         incoming().lecturerId == existing().lecturerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || existing().lecturerId == request.auth.uid);
+        (isAdmin() || existing().lecturerId == request.auth.uid || (
+          isCourseClassRep(existing()) && isCourseClassRep(incoming())
+        ));
       allow delete: if isValidId(courseId) && isVerifiedCivitas() &&
-        (isAdmin() || existing().lecturerId == request.auth.uid);
+        (isAdmin() || existing().lecturerId == request.auth.uid || isCourseClassRep(existing()));
 
       // Closed MK course discussion messages (lecturer + matching students + hidden admin)
       match /messages/{messageId} {
