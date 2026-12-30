@@ -10,15 +10,15 @@
   "icons": [
     {
       "src": "/assets/aistudio/Baruga-logo_90fad58b.png",
-      "sizes": "2048x2048",
+      "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/assets/aistudio/USY__Logo_Circle__fbeb37d2.png",
-      "sizes": "512x512",
+      "src": "/assets/aistudio/Baruga-logo_90fad58b.png",
+      "sizes": "2048x2048",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     }
   ]
 }

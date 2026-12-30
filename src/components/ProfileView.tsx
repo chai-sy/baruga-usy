@@ -56,6 +56,7 @@ import {
   STUDY_PROGRAMS,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import { deleteCloudinaryAsset, isCloudinaryAssetUrl } from '../lib/cloudinary';
 import { DEFAULT_USY_LECTURERS } from '../lib/lecturerPresets';
 import {
   compressAvatarFile,
@@ -211,6 +212,7 @@ export function ProfileView({
   // Admin: inline Edit Profil form (ONLY for dev-01 editing OTHER non-admin users)
   const canAdminEditTarget = isAdmin && !isSelf && !isDevProfile;
   const [showAdminEdit, setShowAdminEdit] = useState(canAdminEditTarget && initialEditOpen);
+  const isProfileEditMode = isSelf ? editingBio : canAdminEditTarget && showAdminEdit;
   const [editName, setEditName] = useState(activeProfile.displayName || '');
   const [editRole, setEditRole] = useState<UserProfile['role']>(activeProfile.role || 'mahasiswa');
   const [editIdNum, setEditIdNum] = useState(activeProfile.nimNidn || '');
@@ -778,6 +780,14 @@ export function ProfileView({
     setPhotoBusy(true);
     setPhotoMsg('');
     try {
+      const prevPhotoUrl = activeProfile.photoUrl || '';
+      if (prevPhotoUrl !== nextPhotoUrl && isCloudinaryAssetUrl(prevPhotoUrl)) {
+        await deleteCloudinaryAsset({
+          imageUrl: prevPhotoUrl,
+          kind: 'avatar',
+          targetId: activeProfile.uid,
+        });
+      }
       await updateDoc(doc(db, 'users', activeProfile.uid), {
         photoUrl: nextPhotoUrl,
         updatedAt: serverTimestamp(),
@@ -827,6 +837,14 @@ export function ProfileView({
     setProfileBannerBusy(true);
     setProfileBannerMsg('');
     try {
+      const prevBannerUrl = activeProfile.bannerUrl || '';
+      if (prevBannerUrl !== nextBannerUrl && isCloudinaryAssetUrl(prevBannerUrl)) {
+        await deleteCloudinaryAsset({
+          imageUrl: prevBannerUrl,
+          kind: 'banner',
+          targetId: activeProfile.uid,
+        });
+      }
       await updateDoc(doc(db, 'users', activeProfile.uid), {
         bannerUrl: nextBannerUrl,
         updatedAt: serverTimestamp(),
@@ -881,6 +899,8 @@ export function ProfileView({
       onProfileUpdated({ bio: clean });
       onUserModerated(currentUser.uid, { bio: clean });
       setEditingBio(false);
+      setShowPhotoEditor(false);
+      setShowProfileBannerEditor(false);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users/${currentUser.uid}`);
     } finally {
@@ -1244,6 +1264,14 @@ export function ProfileView({
   const handleResolveReport = async (rep: ReportItem, status: 'resolved' | 'dismissed', removeTarget = false) => {
     try {
       if (removeTarget && rep.targetType === 'post') {
+        const targetPost = posts.find((p) => p.id === rep.targetId);
+        if (targetPost?.imageUrl && isCloudinaryAssetUrl(targetPost.imageUrl)) {
+          await deleteCloudinaryAsset({
+            imageUrl: targetPost.imageUrl,
+            kind: 'post',
+            targetId: rep.targetId,
+          });
+        }
         await deleteDoc(doc(db, 'posts', rep.targetId));
         onPostDeleted(rep.targetId);
       }
@@ -1304,7 +1332,7 @@ export function ProfileView({
               className="w-full h-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/15 pointer-events-none" />
-            {canEditProfileBanner && (
+            {canEditProfileBanner && isProfileEditMode && (
               <button
                 type="button"
                 onClick={() => setShowProfileBannerEditor((v) => !v)}
@@ -1319,7 +1347,7 @@ export function ProfileView({
           </div>
         ) : (
           <div className="relative h-24 bg-pdti-gradient">
-            {canEditProfileBanner && (
+            {canEditProfileBanner && isProfileEditMode && (
               <button
                 type="button"
                 onClick={() => setShowProfileBannerEditor((v) => !v)}
@@ -1345,7 +1373,7 @@ export function ProfileView({
                   textClassName="text-2xl"
                 />
               </div>
-              {canEditPhoto && (
+              {canEditPhoto && isProfileEditMode && (
                 <button
                   type="button"
                   onClick={() => setShowPhotoEditor((v) => !v)}
@@ -1364,7 +1392,15 @@ export function ProfileView({
                   {canAdminEditTarget && (
                     <button
                       type="button"
-                      onClick={() => (showAdminEdit ? setShowAdminEdit(false) : openAdminEditForm())}
+                      onClick={() => {
+                        if (showAdminEdit) {
+                          setShowAdminEdit(false);
+                          setShowPhotoEditor(false);
+                          setShowProfileBannerEditor(false);
+                        } else {
+                          openAdminEditForm();
+                        }
+                      }}
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-[#DCE0EC] dark:border-[#2C3247] text-[#3E4095] dark:text-[#D5B8FF] hover:bg-[#3E4095]/5 dark:hover:bg-[#673A94]/20 cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
@@ -1458,7 +1494,7 @@ export function ProfileView({
           )}
 
           {/* Profile Picture Editor (free client-side compressed upload OR external URL) */}
-          {canEditPhoto && showPhotoEditor && (
+          {canEditPhoto && isProfileEditMode && showPhotoEditor && (
             <div className="mb-4 p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold">Ubah Foto Profil</span>
@@ -1529,7 +1565,7 @@ export function ProfileView({
           )}
 
           {/* Collapsible Profile Banner editor (dosen, mahasiswa, tendik) */}
-          {canEditProfileBanner && showProfileBannerEditor && (
+          {canEditProfileBanner && isProfileEditMode && showProfileBannerEditor && (
             <div className="mb-4 p-3.5 rounded-xl bg-[#F6F7FA] dark:bg-[#0F121D] border border-[#E4E7F0] dark:border-[#262B3D] space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold">Ubah Banner Profil</span>
@@ -1927,7 +1963,11 @@ export function ProfileView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditingBio(false)}
+                    onClick={() => {
+                      setEditingBio(false);
+                      setShowPhotoEditor(false);
+                      setShowProfileBannerEditor(false);
+                    }}
                     className="px-3 py-1.5 rounded-lg border border-[#DCE0EC] dark:border-[#2C3247] text-xs font-medium cursor-pointer"
                   >
                     Batal
@@ -1947,7 +1987,8 @@ export function ProfileView({
                       setEditingBio(true);
                     }}
                     className="p-1.5 rounded-lg text-[#69708A] hover:text-[#3E4095] cursor-pointer shrink-0"
-                    title="Ubah bio"
+                    title="Edit profil, foto & banner"
+                    aria-label="Edit profil, foto & banner"
                   >
                     <Edit3 className="w-4 h-4" />
                   </button>

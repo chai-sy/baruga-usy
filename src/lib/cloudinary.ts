@@ -1,8 +1,13 @@
+import { auth } from './firebase';
+import { getPushConfig } from './pushNotifications';
+
 export type CloudinaryImageKind = 'avatar' | 'banner' | 'chat' | 'post';
+export type CloudinaryDeleteKind = 'post' | 'avatar' | 'banner' | 'chat_avatar' | 'chat_message' | 'page';
 
 const DEFAULT_CLOUD_NAME = 'bz08ifae';
 const DEFAULT_UPLOAD_PRESET = 'baruga_usy_images';
 const UPLOAD_TIMEOUT_MS = 20_000;
+const DELETE_TIMEOUT_MS = 4_500;
 
 export function getCloudinaryConfig(): { cloudName: string; uploadPreset: string } {
   const cloudName = (
@@ -17,6 +22,16 @@ export function getCloudinaryConfig(): { cloudName: string; uploadPreset: string
 export function isCloudinaryConfigured(): boolean {
   const { cloudName, uploadPreset } = getCloudinaryConfig();
   return Boolean(cloudName && uploadPreset);
+}
+
+export function isCloudinaryAssetUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const { cloudName } = getCloudinaryConfig();
+  if (!cloudName) return false;
+  return (
+    url.startsWith(`https://res.cloudinary.com/${cloudName}/`) &&
+    url.includes('/baruga_usy/')
+  );
 }
 
 /**
@@ -77,6 +92,51 @@ export async function uploadImageToCloudinary(
       throw new Error('URL hasil unggah Cloudinary tidak valid.');
     }
     return optimizeCloudinaryUrl(secureUrl, kind);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Best-effort request to delete an owned Baruga asset from Cloudinary via the Cloudflare Worker.
+ * Never throws, so deleting a post/profile photo/chat never gets blocked if secrets aren't set yet.
+ */
+export async function deleteCloudinaryAsset(params: {
+  imageUrl?: string | null;
+  kind: CloudinaryDeleteKind;
+  targetId: string;
+  messageId?: string;
+}): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+  const imageUrl = (params.imageUrl || '').trim();
+  if (!isCloudinaryAssetUrl(imageUrl)) return { ok: false, skipped: true };
+
+  const { workerUrl } = getPushConfig();
+  const currentAuthUser = auth.currentUser;
+  if (!workerUrl || !currentAuthUser) return { ok: false, skipped: true };
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
+  try {
+    const idToken = await currentAuthUser.getIdToken();
+    const res = await fetch(`${workerUrl}/delete-asset`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        imageUrl,
+        kind: params.kind,
+        targetId: params.targetId,
+        ...(params.messageId ? { messageId: params.messageId } : {}),
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+    return { ok: Boolean(data.ok) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'delete_failed' };
   } finally {
     window.clearTimeout(timer);
   }

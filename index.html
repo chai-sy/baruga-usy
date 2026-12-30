@@ -2,7 +2,7 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Baruga USY — Jejaring Civitas Akademika USY Gowa</title>
     <meta name="description" content="Sosial media internal dan ruang akademik terpadu untuk civitas akademika Universitas Syekh Yusuf Al Makassari Gowa." />
     <meta property="og:title" content="Baruga USY — Jejaring Civitas Akademika USY Gowa" />
@@ -28,10 +28,24 @@
           }
         } catch (e) {}
       })();
+      (function () {
+        document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, { passive: false });
+        document.addEventListener('touchmove', function (e) {
+          if (e.touches && e.touches.length > 1) e.preventDefault();
+        }, { passive: false });
+      })();
     </script>
   </head>
   <body class="bg-[#F6F7FA] text-[#111322] dark:bg-[#0C0E17] dark:text-[#F1F3FA] antialiased selection:bg-[#673A94]/20 selection:text-[#3E4095] dark:selection:text-[#D59BF6]">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;">
+        <div style="display:flex;align-items:center;gap:20px;">
+          <img src="/assets/aistudio/Baruga-logo_90fad58b.png" alt="Baruga USY" style="width:64px;height:64px;object-fit:contain;border-radius:14px;" />
+          <div style="width:1.5px;height:44px;background:rgba(103,58,148,0.35);border-radius:9999px;"></div>
+          <img src="/assets/aistudio/PDTI__Object_Only_Logo__063f721c.png" alt="PDTI USY" style="width:56px;height:56px;object-fit:contain;" />
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

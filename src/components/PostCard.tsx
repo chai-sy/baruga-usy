@@ -12,6 +12,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -46,6 +47,7 @@ import {
   timelineIdentity,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import { deleteCloudinaryAsset, isCloudinaryAssetUrl } from '../lib/cloudinary';
 import { sanitizePostImageUrl } from '../lib/imageUtils';
 import {
   deleteNotificationsForComment,
@@ -478,6 +480,69 @@ export function PostCard({
 
   const handleDeletePost = async () => {
     try {
+      if (currentUser) {
+        try {
+          const cleanupBatch = writeBatch(db);
+          let cleanupCount = 0;
+          const hasComments = (post.commentCount || 0) > 0;
+          const hasReactions = Object.values(post.reactionCounts || {}).some((n) => (n || 0) > 0);
+          const hasLikes = (post.likeCount || 0) > 0;
+
+          if (isAdmin) {
+            const [commentsSnap, reactionsSnap] = await Promise.all([
+              hasComments
+                ? getDocs(query(collection(db, 'posts', post.id, 'comments'), limit(100)))
+                : Promise.resolve(null),
+              hasReactions
+                ? getDocs(query(collection(db, 'posts', post.id, 'reactions'), limit(100)))
+                : Promise.resolve(null),
+            ]);
+            commentsSnap?.forEach((d) => {
+              cleanupBatch.delete(d.ref);
+              cleanupCount += 1;
+            });
+            reactionsSnap?.forEach((d) => {
+              cleanupBatch.delete(d.ref);
+              cleanupCount += 1;
+            });
+          } else {
+            if (hasComments) {
+              const ownCommentsSnap = await getDocs(
+                query(
+                  collection(db, 'posts', post.id, 'comments'),
+                  where('authorId', '==', currentUser.uid),
+                  limit(100)
+                )
+              );
+              ownCommentsSnap.forEach((d) => {
+                cleanupBatch.delete(d.ref);
+                cleanupCount += 1;
+              });
+            }
+            if (hasReactions) {
+              await deleteDoc(doc(db, 'posts', post.id, 'reactions', currentUser.uid)).catch(() => {});
+            }
+          }
+
+          if (cleanupCount > 0) {
+            await cleanupBatch.commit();
+          }
+          if (hasLikes) {
+            await deleteDoc(doc(db, 'posts', post.id, 'likes', currentUser.uid)).catch(() => {});
+          }
+        } catch {
+          // Never block post deletion if subcollection cleanup is restricted or partially empty
+        }
+      }
+
+      if (isCloudinaryAssetUrl(post.imageUrl)) {
+        await deleteCloudinaryAsset({
+          imageUrl: post.imageUrl,
+          kind: 'post',
+          targetId: post.id,
+        });
+      }
+
       await deleteDoc(doc(db, 'posts', post.id));
       if (post.pageId) {
         updateDoc(doc(db, 'pages', post.pageId), {

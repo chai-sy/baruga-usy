@@ -19,6 +19,7 @@ import {
   ArrowLeft,
   Camera,
   Check,
+  CheckCheck,
   Copy,
   CornerUpLeft,
   Heart,
@@ -40,6 +41,7 @@ import {
   timelineIdentity,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import { deleteCloudinaryAsset, isCloudinaryAssetUrl } from '../lib/cloudinary';
 import { compressChatImageFile, readFileAsDataUrl } from '../lib/imageUtils';
 import { resolveAndSendMentionNotifications } from '../lib/notifications';
 import { triggerDmPush } from '../lib/pushNotifications';
@@ -132,6 +134,7 @@ export function ChatView({
   const newGroupPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const editGroupPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const fetchedPeersRef = useRef<Set<string>>(new Set());
+  const lastMarkedReadRef = useRef<Record<string, number>>({});
 
   // Tick every 30s so edit buttons auto-expire cleanly after 5 minutes
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -227,6 +230,40 @@ export function ChatView({
     );
     return unsubscribe;
   }, [activeChatId, msgLimit]);
+
+  // Quota-friendly room-level DM read receipt (~1 write when opening a DM with a newer message from the peer; 0 extra reads)
+  useEffect(() => {
+    if (!activeChat || activeChat.type !== 'dm') return;
+    if (document.visibilityState !== 'visible') return;
+    if (messages.length === 0) return;
+
+    const latestMsg = messages[messages.length - 1];
+    if (!latestMsg || latestMsg.chatId !== activeChat.id || latestMsg.senderId === currentUser.uid) return;
+    const latestMs =
+      latestMsg.createdAt && typeof latestMsg.createdAt.toMillis === 'function'
+        ? latestMsg.createdAt.toMillis()
+        : 0;
+    if (latestMs <= 0) return;
+
+    const myExistingReadMs =
+      activeChat.readBy?.[currentUser.uid] &&
+      typeof activeChat.readBy[currentUser.uid]?.toMillis === 'function'
+        ? activeChat.readBy[currentUser.uid]!.toMillis()
+        : 0;
+    const alreadyMarkedMs = lastMarkedReadRef.current[activeChat.id] || 0;
+
+    if (myExistingReadMs >= latestMs || alreadyMarkedMs >= latestMs) return;
+
+    lastMarkedReadRef.current[activeChat.id] = latestMs;
+    updateDoc(doc(db, 'chats', activeChat.id), {
+      [`readBy.${currentUser.uid}`]: serverTimestamp(),
+    }).catch(() => {
+      // Allow retry later if offline/transient error
+      if (lastMarkedReadRef.current[activeChat.id] === latestMs) {
+        delete lastMarkedReadRef.current[activeChat.id];
+      }
+    });
+  }, [activeChat?.id, activeChat?.type, activeChat?.readBy, messages, currentUser.uid]);
 
   const visibleChats = useMemo(
     () => chats.filter((c) => !Array.isArray(c.hiddenBy) || !c.hiddenBy.includes(currentUser.uid)),
@@ -591,16 +628,38 @@ export function ChatView({
         activeChat.hiddenBy.some((uid) => uid !== currentUser.uid);
 
       if (isCreatorOfGroup || otherAlreadyHidDm) {
-        // Permanently delete all messages in batches to save Firestore storage
+        // Permanently delete all messages in batches (plus any Cloudinary images) to save storage
         while (true) {
           const msgSnap = await getDocs(
             query(collection(db, 'chats', activeChat.id, 'messages'), limit(400))
           );
           if (msgSnap.empty) break;
+          const imageDeletes = msgSnap.docs
+            .map((d) => ({ id: d.id, imageUrl: (d.data() as { imageUrl?: string }).imageUrl }))
+            .filter((item) => isCloudinaryAssetUrl(item.imageUrl));
+          if (imageDeletes.length > 0) {
+            await Promise.allSettled(
+              imageDeletes.map((item) =>
+                deleteCloudinaryAsset({
+                  imageUrl: item.imageUrl,
+                  kind: 'chat_message',
+                  targetId: activeChat.id,
+                  messageId: item.id,
+                })
+              )
+            );
+          }
           const batch = writeBatch(db);
           msgSnap.docs.forEach((d) => batch.delete(d.ref));
           await batch.commit();
           if (msgSnap.size < 400) break;
+        }
+        if (activeChat.type === 'group' && isCloudinaryAssetUrl(activeChat.photoUrl)) {
+          await deleteCloudinaryAsset({
+            imageUrl: activeChat.photoUrl,
+            kind: 'chat_avatar',
+            targetId: activeChat.id,
+          });
         }
         await deleteDoc(doc(db, 'chats', activeChat.id));
         onChatDeleted(activeChat.id);
@@ -1259,11 +1318,27 @@ export function ChatView({
                     Belum ada pesan. Sapa duluan!
                   </div>
                 ) : (
-                  messages.map((msg) => {
+                  messages.map((msg, idx) => {
                     const mine = msg.senderId === currentUser.uid;
                     const editable = canEditMessage(msg);
                     const likedBy = Array.isArray(msg.likedBy) ? msg.likedBy : [];
                     const iLiked = likedBy.includes(currentUser.uid);
+                    const isLatestMineInDm =
+                      activeChat.type === 'dm' && mine && idx === messages.length - 1;
+                    const otherUid = isLatestMineInDm ? getOtherUid(activeChat) : null;
+                    const otherReadMs =
+                      otherUid &&
+                      activeChat.readBy?.[otherUid] &&
+                      typeof activeChat.readBy[otherUid]?.toMillis === 'function'
+                        ? activeChat.readBy[otherUid]!.toMillis()
+                        : 0;
+                    const msgRealMs =
+                      msg.createdAt && typeof msg.createdAt.toMillis === 'function'
+                        ? msg.createdAt.toMillis()
+                        : 0;
+                    const isReadByPeer = Boolean(
+                      isLatestMineInDm && otherReadMs > 0 && msgRealMs > 0 && otherReadMs >= msgRealMs
+                    );
                     return (
                       <div
                         key={msg.id}
@@ -1403,6 +1478,28 @@ export function ChatView({
                           {formatRelativeTime(msg.createdAt)}
                           {msg.editedAt && <span className="italic">· diedit</span>}
                           {copiedId === msg.id && <span className="text-[#1D7A58] font-semibold">· Disalin</span>}
+                          {isLatestMineInDm && msgRealMs > 0 && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 ${
+                                isReadByPeer
+                                  ? 'text-[#673A94] dark:text-[#CFA6F7] font-medium'
+                                  : 'text-[#8E95AE]'
+                              }`}
+                            >
+                              ·{' '}
+                              {isReadByPeer ? (
+                                <>
+                                  <CheckCheck className="w-3 h-3" />
+                                  Dibaca
+                                </>
+                              ) : (
+                                <>
+                                  <Check className="w-3 h-3" />
+                                  Terkirim
+                                </>
+                              )}
+                            </span>
+                          )}
                         </span>
                       </div>
                     );

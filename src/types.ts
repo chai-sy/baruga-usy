@@ -121,6 +121,7 @@ export interface ChatRoom {
   participantIds: string[];
   participantLabels: Record<string, string>;
   hiddenBy?: string[];
+  readBy?: Record<string, Timestamp | null>;
   creatorId: string;
   lastMessage: string;
   lastSenderName: string;

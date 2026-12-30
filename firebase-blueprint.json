@@ -233,6 +233,7 @@
         "participantIds": { "type": "array", "description": "2 to 30 member UIDs" },
         "participantLabels": { "type": "object", "description": "Map of uid to displayName" },
         "hiddenBy": { "type": "array", "description": "Optional UIDs who cleared/hid this chat from their list" },
+        "readBy": { "type": "object", "description": "Optional map of uid to server Timestamp indicating last time that participant opened/read this DM" },
         "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "lastMessage": { "type": "string", "maxLength": 200 },
         "lastSenderName": { "type": "string", "maxLength": 80 },

@@ -45,6 +45,7 @@ import {
   slugifyHandle,
   VALIDATION_LIMITS,
 } from '../lib/constants';
+import { deleteCloudinaryAsset, isCloudinaryAssetUrl } from '../lib/cloudinary';
 import { dispatchNotifications, resolveAndSendMentionNotifications } from '../lib/notifications';
 import {
   CampusPage,
@@ -458,6 +459,20 @@ export function PagesView({
     if (!selectedPage || !isAdmin) return;
     setDeletingPage(true);
     try {
+      const pageMedia = [selectedPage.photoUrl, selectedPage.bannerUrl].filter((u) =>
+        isCloudinaryAssetUrl(u)
+      );
+      if (pageMedia.length > 0) {
+        await Promise.allSettled(
+          pageMedia.map((imageUrl) =>
+            deleteCloudinaryAsset({
+              imageUrl,
+              kind: 'page',
+              targetId: selectedPage.id,
+            })
+          )
+        );
+      }
       await deleteDoc(doc(db, 'pages', selectedPage.id));
       onPageDeleted(selectedPage.id);
       setConfirmDeletePage(false);

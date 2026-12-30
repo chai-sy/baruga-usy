@@ -1,4 +1,4 @@
-const CACHE_NAME = 'baruga-usy-shell-v7';
+const CACHE_NAME = 'baruga-usy-shell-v8';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',

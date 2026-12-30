@@ -8,6 +8,7 @@
  * - POST /send-class-notification   (verified lecturer/admin -> students of target class)
  * - POST /send-dm-notification      (verified chat participant -> other DM participant)
  * - POST /send-comment-notification (verified comment author -> post author or parent commenter)
+ * - POST /delete-asset              (verified owner/admin -> deletes baruga_usy/* asset in Cloudinary)
  * (Likes/reactions intentionally stay in-app only to keep notifications quiet & quota-friendly.)
  *
  * Required Cloudflare Secrets / Env Vars:
@@ -16,6 +17,9 @@
  * - FIRESTORE_DATABASE_ID          (var — e.g. "ai-studio-532e3eb7-c80a-4d1d-98be-ece1e0968803")
  * - ALLOWED_ORIGINS                (var — comma-separated origins)
  * - ADMIN_EMAIL                    (var, optional — e.g. "suspended.future@gmail.com")
+ * - CLOUDINARY_CLOUD_NAME          (var, optional for /delete-asset — e.g. "bz08ifae")
+ * - CLOUDINARY_API_KEY             (var, optional for /delete-asset — from Cloudinary Settings -> API Keys)
+ * - CLOUDINARY_API_SECRET          (SECRET, optional for /delete-asset — from Cloudinary Settings -> API Keys)
  */
 
 const GOOGLE_JWKS_URL =
@@ -304,6 +308,65 @@ async function sendFcmToDocs({ projectId, accessToken, targetDocs, title, body, 
   return { sent, failed, matched: seenTokens.size };
 }
 
+function extractCloudinaryAsset(urlStr, cloudName) {
+  if (!urlStr || typeof urlStr !== 'string' || !cloudName) return null;
+  const trimmed = urlStr.trim();
+  if (trimmed.includes('..') || trimmed.includes('?') || trimmed.includes('#')) return null;
+
+  const escapedCloud = cloudName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = trimmed.match(
+    new RegExp(`^https://res\\.cloudinary\\.com/${escapedCloud}/(image|raw)/upload/(.+)$`)
+  );
+  if (!match) return null;
+
+  const resourceType = match[1];
+  let rest = match[2];
+
+  // Drop leading transformation segments until we hit a version segment (v123/) or baruga_usy/
+  const folderIdx = rest.indexOf('baruga_usy/');
+  if (folderIdx < 0) return null;
+  rest = rest.slice(folderIdx);
+
+  // Strip extension for image assets; keep raw filename intact
+  const publicId =
+    resourceType === 'image' ? rest.replace(/\.[a-zA-Z0-9]+$/, '') : rest;
+
+  if (!publicId.startsWith('baruga_usy/') || !/^[a-zA-Z0-9_\-./]+$/.test(publicId)) {
+    return null;
+  }
+  return { resourceType, publicId };
+}
+
+async function sha1Hex(input) {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-1', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function destroyCloudinaryAsset({ cloudName, apiKey, apiSecret, resourceType, publicId }) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signaturePayload = `invalidate=true&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
+  const signature = await sha1Hex(signaturePayload);
+
+  const form = new URLSearchParams({
+    public_id: publicId,
+    timestamp,
+    api_key: apiKey,
+    signature,
+    invalidate: 'true',
+  });
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/destroy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok && (data.result === 'ok' || data.result === 'not found'), result: data.result || '', status: res.status };
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -315,6 +378,7 @@ export default {
       '/send-class-notification',
       '/send-dm-notification',
       '/send-comment-notification',
+      '/delete-asset',
     ]);
     if (request.method !== 'POST' || !allowedPaths.has(url.pathname)) {
       return jsonResponse({ error: 'Not found' }, 404, request, env);
@@ -495,6 +559,97 @@ export default {
           data: { tab: 'pesan', chatId },
         });
         return jsonResponse(result, 200, request, env);
+      }
+
+      // -------------------------------------------------------------
+      // ROUTE D: Delete a Cloudinary asset owned by caller (or admin)
+      // -------------------------------------------------------------
+      if (url.pathname === '/delete-asset') {
+        const cloudName = String(env.CLOUDINARY_CLOUD_NAME || '').trim();
+        const apiKey = String(env.CLOUDINARY_API_KEY || '').trim();
+        const apiSecret = String(env.CLOUDINARY_API_SECRET || '').trim();
+        if (!cloudName || !apiKey || !apiSecret) {
+          return jsonResponse(
+            { ok: false, error: 'Cloudinary cleanup secrets belum diatur di Worker.' },
+            501,
+            request,
+            env
+          );
+        }
+
+        const imageUrl = String(body.imageUrl || '').trim();
+        const kind = String(body.kind || '').trim();
+        const targetId = String(body.targetId || '').trim();
+        const messageId = String(body.messageId || '').trim();
+
+        const asset = extractCloudinaryAsset(imageUrl, cloudName);
+        if (!asset) {
+          return jsonResponse({ ok: false, error: 'URL aset Cloudinary tidak valid.' }, 400, request, env);
+        }
+
+        const isAdminCaller = isAdminEmail || role === 'admin';
+        let authorized = isAdminCaller;
+
+        if (!authorized && kind === 'post' && isSafeId(targetId)) {
+          const postDoc = await firestoreGet(dbBase, `posts/${targetId}`, accessToken);
+          const storedAsset = extractCloudinaryAsset(getStringField(postDoc, 'imageUrl'), cloudName);
+          if (postDoc && getStringField(postDoc, 'authorId') === uid && storedAsset?.publicId === asset.publicId) {
+            authorized = true;
+          }
+        } else if (!authorized && (kind === 'avatar' || kind === 'banner') && targetId === uid) {
+          const fieldName = kind === 'avatar' ? 'photoUrl' : 'bannerUrl';
+          const storedAsset = extractCloudinaryAsset(getStringField(userDoc, fieldName), cloudName);
+          if (storedAsset?.publicId === asset.publicId) {
+            authorized = true;
+          }
+        } else if (!authorized && kind === 'chat_avatar' && isSafeId(targetId)) {
+          const chatDoc = await firestoreGet(dbBase, `chats/${targetId}`, accessToken);
+          const storedAsset = extractCloudinaryAsset(getStringField(chatDoc, 'photoUrl'), cloudName);
+          if (
+            chatDoc &&
+            getStringField(chatDoc, 'type') === 'group' &&
+            getStringField(chatDoc, 'creatorId') === uid &&
+            storedAsset?.publicId === asset.publicId
+          ) {
+            authorized = true;
+          }
+        } else if (!authorized && kind === 'chat_message' && isSafeId(targetId) && isSafeId(messageId)) {
+          const [chatDoc, msgDoc] = await Promise.all([
+            firestoreGet(dbBase, `chats/${targetId}`, accessToken),
+            firestoreGet(dbBase, `chats/${targetId}/messages/${messageId}`, accessToken),
+          ]);
+          const participants = getStringArrayField(chatDoc, 'participantIds');
+          const hiddenBy = getStringArrayField(chatDoc, 'hiddenBy');
+          const storedAsset = extractCloudinaryAsset(getStringField(msgDoc, 'imageUrl'), cloudName);
+          const canDeleteMsg =
+            msgDoc &&
+            chatDoc &&
+            participants.includes(uid) &&
+            (getStringField(msgDoc, 'senderId') === uid ||
+              (getStringField(chatDoc, 'type') === 'dm' && hiddenBy.length >= 1) ||
+              (getStringField(chatDoc, 'type') === 'group' && getStringField(chatDoc, 'creatorId') === uid));
+          if (canDeleteMsg && storedAsset?.publicId === asset.publicId) {
+            authorized = true;
+          }
+        }
+
+        if (!authorized) {
+          return jsonResponse({ ok: false, error: 'Tidak diizinkan menghapus aset ini.' }, 403, request, env);
+        }
+
+        const destroyRes = await destroyCloudinaryAsset({
+          cloudName,
+          apiKey,
+          apiSecret,
+          resourceType: asset.resourceType,
+          publicId: asset.publicId,
+        });
+        return jsonResponse(
+          { ok: destroyRes.ok, result: destroyRes.result, publicId: asset.publicId },
+          destroyRes.ok ? 200 : 502,
+          request,
+          env
+        );
       }
 
       // -------------------------------------------------------------

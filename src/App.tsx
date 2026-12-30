@@ -58,6 +58,7 @@ import {
   isNotificationExpired,
   isUserOnline,
   LOGO_BARUGA,
+  LOGO_PDTI,
   LOGO_USY,
   makeDmChatId,
   timelineIdentity,
@@ -243,6 +244,130 @@ export default function App() {
   const deletedExpiredNotifIdsRef = useRef<Set<string>>(new Set());
   const lastPresenceWriteRef = useRef<{ uid: string; online: boolean; at: number } | null>(null);
   const lastPresenceFetchRef = useRef<number>(0);
+  const lastBerandaTapRef = useRef<number>(0);
+
+  // Android / mobile swipe-back navigation guard (steps up one UI layer instead of closing the PWA)
+  const backGuardActiveRef = useRef(false);
+  const ignoreNextPopRef = useRef(false);
+  const backNavStateRef = useRef({
+    verified: false,
+    showUniversalSearch: false,
+    showSettings: false,
+    activeClosedGroup: false,
+    activeChatId: false,
+    viewedMember: false,
+    selectedPageId: false,
+    focusedPostId: false,
+    activeTab: 'beranda' as AppTab,
+    returnTab: 'beranda' as AppTab,
+  });
+
+  const navDepth =
+    (showUniversalSearch ? 1 : 0) +
+    (showSettings ? 1 : 0) +
+    (activeClosedGroup ? 1 : 0) +
+    (activeChatId ? 1 : 0) +
+    (viewedMember ? 1 : 0) +
+    (activeTab === 'page' && selectedPageId ? 1 : 0) +
+    (activeTab === 'beranda' && focusedPostId ? 1 : 0) +
+    (activeTab !== 'beranda' ? 1 : 0);
+
+  const isVerifiedUser = Boolean(profile && profile.verificationStatus === 'verified');
+  backNavStateRef.current = {
+    verified: isVerifiedUser,
+    showUniversalSearch,
+    showSettings,
+    activeClosedGroup: Boolean(activeClosedGroup),
+    activeChatId: Boolean(activeChatId),
+    viewedMember: Boolean(viewedMember),
+    selectedPageId: Boolean(selectedPageId),
+    focusedPostId: Boolean(focusedPostId),
+    activeTab,
+    returnTab,
+  };
+
+  useEffect(() => {
+    if (!isVerifiedUser) return;
+    const hasLayer = navDepth > 0;
+    if (hasLayer && !backGuardActiveRef.current) {
+      try {
+        window.history.pushState({ barugaBackGuard: true }, '');
+        backGuardActiveRef.current = true;
+      } catch {
+        // ignore history errors
+      }
+    } else if (!hasLayer && backGuardActiveRef.current) {
+      try {
+        ignoreNextPopRef.current = true;
+        backGuardActiveRef.current = false;
+        window.history.back();
+      } catch {
+        ignoreNextPopRef.current = false;
+      }
+    }
+  }, [isVerifiedUser, navDepth]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (ignoreNextPopRef.current) {
+        ignoreNextPopRef.current = false;
+        return;
+      }
+      const st = backNavStateRef.current;
+      if (!st.verified) return;
+
+      const depthBefore =
+        (st.showUniversalSearch ? 1 : 0) +
+        (st.showSettings ? 1 : 0) +
+        (st.activeClosedGroup ? 1 : 0) +
+        (st.activeChatId ? 1 : 0) +
+        (st.viewedMember ? 1 : 0) +
+        (st.activeTab === 'page' && st.selectedPageId ? 1 : 0) +
+        (st.activeTab === 'beranda' && st.focusedPostId ? 1 : 0) +
+        (st.activeTab !== 'beranda' ? 1 : 0);
+
+      if (depthBefore === 0) {
+        backGuardActiveRef.current = false;
+        return;
+      }
+
+      // Close exactly the topmost open layer
+      if (st.showUniversalSearch) {
+        setShowUniversalSearch(false);
+      } else if (st.showSettings) {
+        setShowSettings(false);
+      } else if (st.activeClosedGroup) {
+        setActiveClosedGroup(null);
+      } else if (st.activeChatId) {
+        setActiveChatId(null);
+      } else if (st.viewedMember) {
+        setViewedMember(null);
+        setActiveTab(st.returnTab);
+      } else if (st.activeTab === 'page' && st.selectedPageId) {
+        setSelectedPageId(null);
+      } else if (st.activeTab === 'beranda' && st.focusedPostId) {
+        setFocusedPostId(null);
+        setFocusedPostCache(null);
+        setHighlightedCommentId('');
+      } else if (st.activeTab !== 'beranda') {
+        setActiveTab('beranda');
+      }
+
+      if (depthBefore - 1 > 0) {
+        try {
+          window.history.pushState({ barugaBackGuard: true }, '');
+          backGuardActiveRef.current = true;
+        } catch {
+          backGuardActiveRef.current = false;
+        }
+      } else {
+        backGuardActiveRef.current = false;
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Global Ctrl/Cmd+K shortcut for zero-read Universal Search
   useEffect(() => {
@@ -709,7 +834,9 @@ export default function App() {
               );
               return Array.from(pageMap.values());
             });
-        setPages(rawPages.sort((a, b) => (b.followerCount || 0) - (a.followerCount || 0)));
+        const sortedPages = rawPages.sort((a, b) => (b.followerCount || 0) - (a.followerCount || 0));
+        setPages(sortedPages);
+        writeWorkspaceCache('pages', prof.uid, isAdmin, sortedPages);
       };
 
       const fetchUsers = async () => {
@@ -717,7 +844,9 @@ export default function App() {
           ? query(collection(db, 'users'), limit(200))
           : query(collection(db, 'users'), where('verificationStatus', '==', 'verified'), limit(150));
         const userSnap = await getDocs(usersQuery);
-        setUsers(userSnap.docs.map((d) => d.data() as UserProfile));
+        const list = userSnap.docs.map((d) => d.data() as UserProfile);
+        setUsers(list);
+        writeWorkspaceCache('users', prof.uid, isAdmin, list);
       };
 
       if (tab === 'beranda') {
@@ -814,22 +943,36 @@ export default function App() {
 
     const pushCurrent = (force = false) => {
       const visible = document.visibilityState === 'visible';
-      writeOwnPresence(uid, showOnlineOn && visible, force);
+      const shouldBeOnline = showOnlineOn && visible;
+      if (!shouldBeOnline && (!lastPresenceWriteRef.current || !lastPresenceWriteRef.current.online)) {
+        return;
+      }
+      void writeOwnPresence(uid, shouldBeOnline, force);
     };
 
-    pushCurrent(true);
-    void fetchPresenceSnapshot(true);
+    pushCurrent(false);
+    void fetchPresenceSnapshot(false);
 
-    const interval = window.setInterval(() => pushCurrent(true), 4 * 60 * 1000);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && showOnlineOn) {
+        void writeOwnPresence(uid, true, false);
+      }
+    }, 6 * 60 * 1000);
     const onVisibility = () => {
       pushCurrent(false);
       if (document.visibilityState === 'visible') {
         void fetchPresenceSnapshot(false);
       }
     };
-    const onEvent = () => pushCurrent(false);
+    const onEvent = () => {
+      if (document.visibilityState === 'visible' && showOnlineOn) {
+        void writeOwnPresence(uid, true, false);
+      }
+    };
     const onPageHide = () => {
-      writeOwnPresence(uid, false, true);
+      if (lastPresenceWriteRef.current?.online) {
+        void writeOwnPresence(uid, false, true);
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onEvent);
@@ -847,12 +990,10 @@ export default function App() {
     };
   }, [profile?.uid, profile?.verificationStatus, profile?.role, profile?.isAdmin, showOnlineOn, writeOwnPresence, fetchPresenceSnapshot]);
 
-  // Refresh presence snapshot opportunistically when opening Pesan tab (throttled to 60s)
+  // Refresh presence snapshot opportunistically when opening Pesan tab (respects 3-min cooldown)
   useEffect(() => {
     if (activeTab !== 'pesan' || !profile) return;
-    if (Date.now() - lastPresenceFetchRef.current > 60_000) {
-      void fetchPresenceSnapshot(true);
-    }
+    void fetchPresenceSnapshot(false);
   }, [activeTab, profile, fetchPresenceSnapshot]);
 
   // Subscribe to personal notifications in real time
@@ -1825,7 +1966,11 @@ export default function App() {
         <ErrorBoundary>
           <div className="min-h-screen flex items-center justify-center bg-[#F6F7FA] dark:bg-[#0C0E17]">
             <div className="flex flex-col items-center gap-4">
-              <img src={LOGO_BARUGA} alt="Baruga USY" className="w-12 h-12 object-contain rounded-xl" />
+              <div className="flex items-center gap-4">
+                <img src={LOGO_BARUGA} alt="Baruga USY" className="w-12 h-12 object-contain rounded-xl" />
+                <span className="h-9 w-px bg-[#D7DCE8] dark:bg-[#2E344A]" aria-hidden="true" />
+                <img src={LOGO_PDTI} alt="PDTI USY" className="w-11 h-11 object-contain" />
+              </div>
               <div className="text-sm font-medium text-[#585E75] dark:text-[#A4AAC2]">
                 Menyiapkan Baruga USY...
               </div>
@@ -2118,7 +2263,7 @@ export default function App() {
 
         {/* Mobile Top Bar (compact, enlarged tap targets & search magnifier) */}
         <header className="lg:hidden sticky top-0 z-30 bg-white/95 dark:bg-[#121520]/95 backdrop-blur border-b border-[#E4E7F0] dark:border-[#24293B]">
-          <div className="h-14 px-3.5 flex items-center justify-between gap-2">
+          <div className="h-15 px-3.5 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
@@ -2133,8 +2278,8 @@ export default function App() {
               aria-label="Kembali ke Beranda Baruga USY"
               className="flex items-center gap-2 shrink-0 cursor-pointer"
             >
-              <img src={LOGO_BARUGA} alt="Baruga USY" className="w-7 h-7 object-contain rounded-lg" />
-              <span className="text-base font-extrabold tracking-tight whitespace-nowrap">
+              <img src={LOGO_BARUGA} alt="Baruga USY" className="w-9 h-9 object-contain rounded-lg" />
+              <span className="text-[17px] leading-none font-extrabold tracking-tight whitespace-nowrap">
                 <span className="text-pdti-gradient">Baruga</span> USY
               </span>
             </button>
@@ -2703,9 +2848,16 @@ export default function App() {
                     if (item.id !== 'page') setSelectedPageId(null);
                     if (item.id === 'profil') setViewedMember(null);
                     if (item.id === 'beranda') {
+                      const now = Date.now();
+                      const isDoubleTap = now - lastBerandaTapRef.current < 450;
+                      lastBerandaTapRef.current = now;
+                      const wasOnBeranda = activeTab === 'beranda';
                       setFocusedPostId(null);
                       setFocusedPostCache(null);
                       setHighlightedCommentId('');
+                      if (isDoubleTap || (wasOnBeranda && window.scrollY > 0)) {
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }
                     }
                   }}
                   className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${

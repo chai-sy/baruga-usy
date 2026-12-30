@@ -297,7 +297,7 @@ service cloud.firestore {
         'creatorId', 'lastMessage', 'lastSenderName', 'lastMessageAt', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'type', 'name', 'description', 'photoUrl', 'participantIds', 'participantLabels', 'hiddenBy',
+        'type', 'name', 'description', 'photoUrl', 'participantIds', 'participantLabels', 'hiddenBy', 'readBy',
         'creatorId', 'lastMessage', 'lastSenderName', 'lastMessageAt', 'createdAt', 'updatedAt'
       ]) &&
       data.type in ['dm', 'group'] &&
@@ -308,6 +308,7 @@ service cloud.firestore {
       data.participantIds[0] is string &&
       data.participantLabels is map &&
       (!('hiddenBy' in data) || (data.hiddenBy is list && data.hiddenBy.size() <= 30 && (data.hiddenBy.size() == 0 || data.hiddenBy[0] is string))) &&
+      (!('readBy' in data) || (data.readBy is map && data.readBy.size() <= 30)) &&
       isValidId(data.creatorId) &&
       data.lastMessage is string && data.lastMessage.size() <= 200 &&
       data.lastSenderName is string && data.lastSenderName.size() <= 80 &&
@@ -947,13 +948,27 @@ service cloud.firestore {
         incoming().type == existing().type &&
         incoming().creatorId == existing().creatorId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderName', 'lastMessageAt', 'hiddenBy', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['hiddenBy', 'updatedAt']) ||
+          (incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderName', 'lastMessageAt', 'hiddenBy', 'updatedAt'])) ||
+          (incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['hiddenBy', 'updatedAt'])) ||
+          (existing().type == 'dm' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) &&
+            'readBy' in incoming() &&
+            incoming().readBy is map &&
+            incoming().readBy.size() <= 2 &&
+            (
+              (!('readBy' in existing()) && incoming().readBy.keys().hasOnly([request.auth.uid])) ||
+              ('readBy' in existing() &&
+                incoming().readBy.diff(existing().readBy).affectedKeys().hasOnly([request.auth.uid]))
+            ) &&
+            incoming().readBy[request.auth.uid] == request.time) ||
           (existing().type == 'group' && existing().creatorId == request.auth.uid &&
+            incoming().updatedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'photoUrl', 'participantIds', 'participantLabels', 'updatedAt'])) ||
           (existing().type == 'group' &&
+            incoming().updatedAt == request.time &&
             existing().participantIds.size() >= 3 &&
             !(request.auth.uid in incoming().participantIds) &&
             incoming().participantIds.size() == existing().participantIds.size() - 1 &&

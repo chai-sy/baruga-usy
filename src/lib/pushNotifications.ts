@@ -5,9 +5,15 @@ import { UserProfile } from '../types';
 
 const TOKEN_ID_STORAGE_PREFIX = 'baruga_fcm_token_id_';
 
+const DEFAULT_VAPID_KEY =
+  'BNV16HvagLMOEoODszHTxokAr_1gX9IJ1m1RszIqlSnRLqkbh7sx2L3mBAQiMLOItF23Lzp9jIaDNZ0FJNMkxCw';
+const DEFAULT_PUSH_WORKER_URL = 'https://baruga-usy-push.usyalmagowa.workers.dev';
+
 export function getPushConfig(): { vapidKey: string; workerUrl: string } {
-  const vapidKey = String(import.meta.env?.VITE_FIREBASE_VAPID_KEY || 'BNV16HvagLMOEoODszHTxokAr_1gX9IJ1m1RszIqlSnRLqkbh7sx2L3mBAQiMLOItF23Lzp9jIaDNZ0FJNMkxCw').trim();
-  const workerUrl = String(import.meta.env?.VITE_PUSH_WORKER_URL || 'https://baruga-usy-push.usyalmagowa.workers.dev').trim().replace(/\/+$/, '');
+  const vapidKey = String(import.meta.env?.VITE_FIREBASE_VAPID_KEY || DEFAULT_VAPID_KEY).trim();
+  const workerUrl = String(import.meta.env?.VITE_PUSH_WORKER_URL || DEFAULT_PUSH_WORKER_URL)
+    .trim()
+    .replace(/\/+$/, '');
   return { vapidKey, workerUrl };
 }
 

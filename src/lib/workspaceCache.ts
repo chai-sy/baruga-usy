@@ -1,7 +1,7 @@
 import { Timestamp } from 'firebase/firestore';
 import { CampusPage, SharedCourseSchedule, UserProfile } from '../types';
 
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_CACHE_JSON_BYTES = 1_400_000; // Keep well below typical 5MB localStorage limit
 const TS_MARKER = '__baruga_ts__';
 
